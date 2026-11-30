@@ -512,6 +512,8 @@ def render_recommendation_results(
     student_id = html.escape(str(evaluation_payload.get("student_id", "")))
     selected_domain = html.escape(str(evaluation_payload.get("selected_domain", "All Domains")))
     coverage_ratio = float(evaluation_payload.get("data_coverage_ratio", 1.0))
+    signals_summary = html.escape(str(evaluation_payload.get("signals_summary", "based on 4 signals")))
+    has_goal_text = bool(evaluation_payload.get("has_goal_text", False))
     warnings_list: List[str] = evaluation_payload.get("warnings", [])
     recommendations: List[Dict[str, Any]] = evaluation_payload.get("recommendations", [])
 
@@ -539,6 +541,7 @@ def render_recommendation_results(
                     <span>Top Recommended Next Programmes &mdash; {student_id}</span>
                 </div>
                 <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                    <span class="section-badge">{signals_summary.capitalize()}</span>
                     <span class="section-badge">Data Coverage: {int(coverage_ratio * 100)}%</span>
                     <span class="ai-model-pill">{source_badge}</span>
                     <span class="saas-pill">Domain: {selected_domain}</span>
@@ -588,10 +591,73 @@ def render_recommendation_results(
         st.info("No suitable candidate programmes found for the selected filter criteria.")
         return
 
-    st.caption(
-        "Scores represent **programme relevance out of 100** based on weighted alignment "
-        "(Current Programme Relevance 40%, Professional Relevance 25%, Experience & Qualification Fit 20%, "
-        "Skill Progression 15%) — not probabilities of enrolment or career outcome."
+    # Old caption (commented out for comparison):
+    # st.caption(
+    #     "Scores represent **programme relevance out of 100** based on weighted alignment "
+    #     "(Current Programme Relevance 40%, Professional Relevance 25%, Experience & Qualification Fit 20%, "
+    #     "Skill Progression 15%) — not probabilities of enrolment or career outcome."
+    # )
+
+    if has_goal_text:
+        weights_table_note = (
+            "All <strong>5 signals</strong> are active (<code>goal_text</code> provided) &mdash; "
+            "<strong>Total = 100 points</strong> (30 + 20 + 20 + 20 + 10)."
+        )
+        eff_w_lvl, eff_w_trk, eff_w_nov, eff_w_rol, eff_w_gol = 30.0, 20.0, 20.0, 20.0, 10.0
+    else:
+        weights_table_note = (
+            f"Evaluated <strong>{signals_summary}</strong> (<code>goal_text</code> not provided) &mdash; "
+            "Goal Alignment's <strong>10 points</strong> are redistributed proportionally across the 4 active factors "
+            "(<strong>33.3 pts</strong>, <strong>22.2 pts</strong>, <strong>22.2 pts</strong>, <strong>22.2 pts</strong> = <strong>100 points total</strong>)."
+        )
+        eff_w_lvl, eff_w_trk, eff_w_nov, eff_w_rol, eff_w_gol = (
+            round(30.0 / 0.90, 1),
+            round(20.0 / 0.90, 1),
+            round(20.0 / 0.90, 1),
+            round(20.0 / 0.90, 1),
+            0.0,
+        )
+
+    st.markdown(
+        f"""<div class="section-card" style="margin-bottom: 1rem; padding: 0.9rem 1.1rem; background: #F8FAFC;">
+<div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.55rem;">
+<div style="font-weight: 700; font-size: 0.9rem; color: #0F172A;">
+How Recommendations Are Scored &mdash; 5-Factor Weighting Model (100 Points Total)
+</div>
+<span class="section-badge">{signals_summary.capitalize()}</span>
+</div>
+<div style="font-size: 0.82rem; color: #334155; margin-bottom: 0.65rem;">
+{weights_table_note}
+</div>
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.55rem; font-size: 0.78rem;">
+<div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; padding: 0.55rem 0.65rem;">
+<div style="font-weight: 700; color: #0F172A;">1. Level Step &amp; Seniority Fit</div>
+<div style="color: #B91C1C; font-weight: 600; margin: 0.15rem 0;">Base: 30 pts &bull; Active: {eff_w_lvl:.1f} pts ({eff_w_lvl:.1f}%)</div>
+<div style="color: #64748B;">Highest when <code>level_rank</code> is +1 above completed level and seniority is at/just above <code>min_seniority_level</code>.</div>
+</div>
+<div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; padding: 0.55rem 0.65rem;">
+<div style="font-weight: 700; color: #0F172A;">2. Career Track Transition</div>
+<div style="color: #B91C1C; font-weight: 600; margin: 0.15rem 0;">Base: 20 pts &bull; Active: {eff_w_trk:.1f} pts ({eff_w_trk:.1f}%)</div>
+<div style="color: #64748B;">4&times;4 track lookup (e.g. Technical &rarr; Leadership scores high; Technical &rarr; Technical scores low).</div>
+</div>
+<div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; padding: 0.55rem 0.65rem;">
+<div style="font-weight: 700; color: #0F172A;">3. Skill Novelty</div>
+<div style="color: #B91C1C; font-weight: 600; margin: 0.15rem 0;">Base: 20 pts &bull; Active: {eff_w_nov:.1f} pts ({eff_w_nov:.1f}%)</div>
+<div style="color: #64748B;">Share of candidate <code>skills_covered</code> that is new to the student.</div>
+</div>
+<div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; padding: 0.55rem 0.65rem;">
+<div style="font-weight: 700; color: #0F172A;">4. Role &amp; Industry Fit</div>
+<div style="color: #B91C1C; font-weight: 600; margin: 0.15rem 0;">Base: 20 pts &bull; Active: {eff_w_rol:.1f} pts ({eff_w_rol:.1f}%)</div>
+<div style="color: #64748B;">Matches <code>target_roles</code> and <code>target_industries</code> vs student designation &amp; industry.</div>
+</div>
+<div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; padding: 0.55rem 0.65rem;">
+<div style="font-weight: 700; color: #0F172A;">5. Goal Alignment</div>
+<div style="color: #B91C1C; font-weight: 600; margin: 0.15rem 0;">Base: 10 pts &bull; Active: {eff_w_gol:.1f} pts ({'10.0%' if has_goal_text else 'Redistributed'})</div>
+<div style="color: #64748B;">Scored when <code>goal_text</code> exists; otherwise redistributed and shown as &ldquo;{signals_summary}&rdquo;.</div>
+</div>
+</div>
+</div>""",
+        unsafe_allow_html=True,
     )
 
     for idx, rec in enumerate(recommendations, start=1):
@@ -605,12 +671,65 @@ def render_recommendation_results(
         domain = html.escape(str(rec.get("domain", "")))
         duration = html.escape(str(rec.get("duration", "Not Specified")))
         level = html.escape(str(rec.get("program_level", "Not Specified")))
+        career_track = html.escape(str(rec.get("career_track", "Not Specified")))
+        institute = html.escape(str(rec.get("institute", "Not Specified")))
+        card_signals_label = html.escape(str(rec.get("signals_summary", signals_summary)))
 
         overall = float(rec.get("overall_match_score", 0.0))
-        c_score = float(rec.get("current_program_relevance_score", 0.0))
-        p_score = float(rec.get("professional_relevance_score", 0.0))
-        e_score = float(rec.get("experience_qualification_score", 0.0))
-        s_score = float(rec.get("skill_progression_score", 0.0))
+
+        # Old 4-factor score variables (commented out):
+        # c_score = float(rec.get("current_program_relevance_score", 0.0))
+        # p_score = float(rec.get("professional_relevance_score", 0.0))
+        # e_score = float(rec.get("experience_qualification_score", 0.0))
+        # s_score = float(rec.get("skill_progression_score", 0.0))
+
+        # New 5-factor score variables:
+        lvl_score = float(rec.get("level_and_seniority_fit_score", rec.get("experience_qualification_score", 0.0)))
+        trk_score = float(rec.get("career_track_transition_score", rec.get("current_program_relevance_score", 0.0)))
+        nov_score = float(rec.get("skill_novelty_score", rec.get("skill_progression_score", 0.0)))
+        rol_score = float(rec.get("role_and_industry_fit_score", rec.get("professional_relevance_score", 0.0)))
+        gol_score = rec.get("goal_alignment_score")
+        rec_has_goal = gol_score is not None
+
+        if rec_has_goal:
+            w_lvl_label = "30 pts (30%)"
+            w_trk_label = "20 pts (20%)"
+            w_nov_label = "20 pts (20%)"
+            w_rol_label = "20 pts (20%)"
+            lvl_contrib = lvl_score * 0.30
+            trk_contrib = trk_score * 0.20
+            nov_contrib = nov_score * 0.20
+            rol_contrib = rol_score * 0.20
+            gol_contrib = float(gol_score) * 0.10
+            lvl_max_pts, trk_max_pts, nov_max_pts, rol_max_pts = 30.0, 20.0, 20.0, 20.0
+            goal_subcard_html = (
+                '<div class="score-subcard">'
+                '<div class="score-subcard-label">5. Goal Alignment &mdash; 10 pts (10%)</div>'
+                f'<div class="score-subcard-val">{float(gol_score):.1f} / 100 '
+                f'<span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({gol_contrib:.1f} / 10.0 pts)</span></div>'
+                f'<div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, float(gol_score)))}%;"></div></div>'
+                '</div>'
+            )
+        else:
+            w_lvl_label = "30 pts &rarr; 33.3%"
+            w_trk_label = "20 pts &rarr; 22.2%"
+            w_nov_label = "20 pts &rarr; 22.2%"
+            w_rol_label = "20 pts &rarr; 22.2%"
+            lvl_max_pts = 30.0 / 0.90
+            trk_max_pts = 20.0 / 0.90
+            nov_max_pts = 20.0 / 0.90
+            rol_max_pts = 20.0 / 0.90
+            lvl_contrib = lvl_score * (30.0 / 90.0)
+            trk_contrib = trk_score * (20.0 / 90.0)
+            nov_contrib = nov_score * (20.0 / 90.0)
+            rol_contrib = rol_score * (20.0 / 90.0)
+            goal_subcard_html = (
+                '<div class="score-subcard" style="background: #F8FAFC; border: 1px dashed #CBD5E1;">'
+                '<div class="score-subcard-label">5. Goal Alignment &mdash; 10 pts (Redistributed)</div>'
+                f'<div class="score-subcard-val" style="font-size: 0.85rem; color: #475569;">Redistributed ({card_signals_label})</div>'
+                '<div class="score-bar-track"><div class="score-bar-fill" style="width: 0%;"></div></div>'
+                '</div>'
+            )
 
         # Resolve 5-part explanation & pitch from GenAI (if available) or deterministic catalogue fallback
         exp_data = ai_explanations_map.get(clean_code) or ai_explanations_map.get(raw_code)
@@ -648,74 +767,81 @@ def render_recommendation_results(
                 f'<span class="rec-alt-pill">Alternative Recommendation #{rank}</span>'
             )
 
-        st.markdown(
-            f"""
-            <div class="{card_class}">
-                <div class="rec-card-header">
-                    <div>
-                        <div>{rank_badges_html}</div>
-                        <h3 class="rec-prog-title">{prog_name} <span style="font-weight: 500; color: #64748B;">({prog_code})</span></h3>
-                        <p class="rec-prog-domain">
-                            <strong>Domain:</strong> {domain} &nbsp;&bull;&nbsp;
-                            <strong>Level:</strong> {level} &nbsp;&bull;&nbsp;
-                            <strong>Duration:</strong> {duration}
-                        </p>
-                    </div>
-                    <div class="rec-score-box">
-                        <div class="rec-score-value">{overall:.1f} <span style="font-size: 0.85rem; font-weight: 600; color: #B91C1C;">/ 100</span></div>
-                        <div class="rec-score-label">Match Score</div>
-                    </div>
-                </div>
-                <div class="score-breakdown-grid">
-                    <div class="score-subcard">
-                        <div class="score-subcard-label">Current Programme Relevance (40%)</div>
-                        <div class="score-subcard-val">{c_score:.1f} / 100</div>
-                        <div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, c_score))}%;"></div></div>
-                    </div>
-                    <div class="score-subcard">
-                        <div class="score-subcard-label">Professional Relevance (25%)</div>
-                        <div class="score-subcard-val">{p_score:.1f} / 100</div>
-                        <div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, p_score))}%;"></div></div>
-                    </div>
-                    <div class="score-subcard">
-                        <div class="score-subcard-label">Experience &amp; Qualification Fit (20%)</div>
-                        <div class="score-subcard-val">{e_score:.1f} / 100</div>
-                        <div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, e_score))}%;"></div></div>
-                    </div>
-                    <div class="score-subcard">
-                        <div class="score-subcard-label">Skill Progression (15%)</div>
-                        <div class="score-subcard-val">{s_score:.1f} / 100</div>
-                        <div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, s_score))}%;"></div></div>
-                    </div>
-                </div>
-                <div class="ai-grid-3">
-                    <div class="ai-subbox">
-                        <div class="ai-subbox-title">Why It Matches the Student</div>
-                        <p class="ai-subbox-text">{why_matches_text}</p>
-                    </div>
-                    <div class="ai-subbox">
-                        <div class="ai-subbox-title">How It Builds on Their Existing Course</div>
-                        <p class="ai-subbox-text">{builds_on_course_text}</p>
-                    </div>
-                    <div class="ai-subbox">
-                        <div class="ai-subbox-title">Professional Relevance</div>
-                        <p class="ai-subbox-text">{prof_relevance_text}</p>
-                    </div>
-                </div>
-                <div class="ai-verify-box" style="margin-bottom: 0.9rem;">
-                    <div class="ai-verify-title">Prerequisites &amp; Points to Verify</div>
-                    <ul style="margin: 0; padding-left: 1.15rem; font-size: 0.85rem;">
-                        {verify_html}
-                    </ul>
-                </div>
-                <div class="ai-pitch-box" style="margin-bottom: 0.25rem;">
-                    <div class="ai-pitch-title">Suggested Counsellor Pitch</div>
-                    <p class="ai-pitch-text">&ldquo;{safe_pitch_text}&rdquo;</p>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        # Old 4-factor score-breakdown-grid (commented out in Python so it doesn't break Markdown HTML parsing):
+        # <div class="score-breakdown-grid">
+        #     <div class="score-subcard"><div class="score-subcard-label">Current Programme Relevance (40%)</div>...</div>
+        #     <div class="score-subcard"><div class="score-subcard-label">Professional Relevance (25%)</div>...</div>
+        #     <div class="score-subcard"><div class="score-subcard-label">Experience & Qualification Fit (20%)</div>...</div>
+        #     <div class="score-subcard"><div class="score-subcard-label">Skill Progression (15%)</div>...</div>
+        # </div>
+
+        card_html = f"""<div class="{card_class}">
+<div class="rec-card-header">
+<div>
+<div>{rank_badges_html}</div>
+<h3 class="rec-prog-title">{prog_name} <span style="font-weight: 500; color: #64748B;">({prog_code})</span></h3>
+<p class="rec-prog-domain">
+<strong>Institute:</strong> {institute} &nbsp;&bull;&nbsp;
+<strong>Domain:</strong> {domain} &nbsp;&bull;&nbsp;
+<strong>Track &amp; Level:</strong> {level} &nbsp;&bull;&nbsp;
+<strong>Duration:</strong> {duration}
+</p>
+</div>
+<div class="rec-score-box">
+<div class="rec-score-value">{overall:.1f} <span style="font-size: 0.85rem; font-weight: 600; color: #B91C1C;">/ 100</span></div>
+<div class="rec-score-label">Match Score ({card_signals_label})</div>
+</div>
+</div>
+<div class="score-breakdown-grid">
+<div class="score-subcard">
+<div class="score-subcard-label">1. Level Step &amp; Seniority Fit &mdash; {w_lvl_label}</div>
+<div class="score-subcard-val">{lvl_score:.1f} / 100 <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({lvl_contrib:.1f} / {lvl_max_pts:.1f} pts)</span></div>
+<div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, lvl_score))}%;"></div></div>
+</div>
+<div class="score-subcard">
+<div class="score-subcard-label">2. Career Track Transition &mdash; {w_trk_label}</div>
+<div class="score-subcard-val">{trk_score:.1f} / 100 <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({trk_contrib:.1f} / {trk_max_pts:.1f} pts)</span></div>
+<div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, trk_score))}%;"></div></div>
+</div>
+<div class="score-subcard">
+<div class="score-subcard-label">3. Skill Novelty &mdash; {w_nov_label}</div>
+<div class="score-subcard-val">{nov_score:.1f} / 100 <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({nov_contrib:.1f} / {nov_max_pts:.1f} pts)</span></div>
+<div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, nov_score))}%;"></div></div>
+</div>
+<div class="score-subcard">
+<div class="score-subcard-label">4. Role &amp; Industry Fit &mdash; {w_rol_label}</div>
+<div class="score-subcard-val">{rol_score:.1f} / 100 <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({rol_contrib:.1f} / {rol_max_pts:.1f} pts)</span></div>
+<div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, rol_score))}%;"></div></div>
+</div>
+{goal_subcard_html}
+</div>
+<div class="ai-grid-3">
+<div class="ai-subbox">
+<div class="ai-subbox-title">Why It Matches the Student</div>
+<p class="ai-subbox-text">{why_matches_text}</p>
+</div>
+<div class="ai-subbox">
+<div class="ai-subbox-title">How It Builds on Their Existing Course</div>
+<p class="ai-subbox-text">{builds_on_course_text}</p>
+</div>
+<div class="ai-subbox">
+<div class="ai-subbox-title">Professional Relevance</div>
+<p class="ai-subbox-text">{prof_relevance_text}</p>
+</div>
+</div>
+<div class="ai-verify-box" style="margin-bottom: 0.9rem;">
+<div class="ai-verify-title">Prerequisites &amp; Points to Verify</div>
+<ul style="margin: 0; padding-left: 1.15rem; font-size: 0.85rem;">
+{verify_html}
+</ul>
+</div>
+<div class="ai-pitch-box" style="margin-bottom: 0.25rem;">
+<div class="ai-pitch-title">Suggested Counsellor Pitch</div>
+<p class="ai-pitch-text">&ldquo;{safe_pitch_text}&rdquo;</p>
+</div>
+</div>"""
+
+        st.markdown(card_html, unsafe_allow_html=True)
 
         # Copy Pitch Button Row directly beneath each card
         copy_col1, copy_col2 = st.columns([1.4, 3.6], gap="small")

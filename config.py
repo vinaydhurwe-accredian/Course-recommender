@@ -33,12 +33,20 @@ RECOMMENDATION_CONFIG = {
     "eligible_statuses": ["completed", "in_progress"],
     # Disqualified student enrollment statuses
     "excluded_statuses": ["withdrawn"],
-    # Scoring weights for ranking candidates (Total = 1.00 / 100%)
+    # Old scoring weights for ranking candidates (commented out for comparison)
+    # "weights": {
+    #     "current_program_relevance": 0.40,
+    #     "professional_relevance": 0.25,
+    #     "experience_qualification_fit": 0.20,
+    #     "skill_progression": 0.15,
+    # },
+    # New 5-factor scoring weights for ranking candidates (Total = 1.00 / 100 points)
     "weights": {
-        "current_program_relevance": 0.40,
-        "professional_relevance": 0.25,
-        "experience_qualification_fit": 0.20,
-        "skill_progression": 0.15,
+        "level_and_seniority_fit": 0.30,
+        "career_track_transition": 0.20,
+        "skill_novelty": 0.20,
+        "role_and_industry_fit": 0.20,
+        "goal_alignment": 0.10,
     },
     # AI Explanation settings
     "ai_explanation": {

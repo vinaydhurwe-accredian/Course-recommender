@@ -68,7 +68,15 @@ ALLOWED_STUDENT_FIELDS = (
 ALLOWED_PROGRAM_CATALOG_FIELDS = (
     "program_code",
     "program_name",
+    "program_summary",
+    "institute",
+    "program_family_id",
     "domain",
+    "career_track",
+    "level_rank",
+    "min_seniority_level",
+    "qualification_level_min",
+    "positioning_note",
     "program_description",
     "target_audience",
     "target_roles",
@@ -145,7 +153,14 @@ Your ONLY role is to explain and communicate existing programme recommendations 
 
 STRICT RULES YOU MUST FOLLOW:
 1. DO NOT change the ranking, alter any scores, or invent new programmes.
-2. USE ONLY the factual information supplied in the student academic/professional profile and the shortlisted programme catalogue entries.
+2. The Python engine scores each programme out of 100 total points across 5 weighted factors:
+   - Level step and seniority fit (30 points): Highest when level_rank is +1 above the student's completed level and seniority is at/just above min_seniority_level.
+   - Career track transition (20 points): 4x4 track transition lookup (Technical, Domain Specialist, Business Strategy, Leadership).
+   - Skill novelty (20 points): Share of skills_covered that is new to the student.
+   - Role and industry fit (20 points): target_roles and target_industries vs the student's designation and industry.
+   - Goal alignment (10 points): Active when goal_text exists; otherwise redistributed across the 4 active factors and reported as "based on N signals".
+   Reference these scored factors and weights clearly when explaining why the programme was recommended.
+3. USE ONLY the factual information supplied in the student academic/professional profile and the shortlisted programme catalogue entries.
 3. NEVER invent programme features, durations, eligibility criteria, fees, discounts, scholarships, or placement outcomes. If fees or placement details are not in the data, do not mention or fabricate them.
 4. NEVER make guaranteed career transition, promotion, job placement, or salary claims.
 5. CLEARLY DISTINGUISH known facts (from the supplied student profile and programme data) from assumptions or inferences (e.g., if a field is "Not Provided" or if the current programme is not found in the catalogue, explicitly state what is known vs. what is assumed or requires verification).
@@ -229,11 +244,19 @@ def sanitize_student_profile_for_ai(
             current_prog_details = {
                 "program_code": _clean_scalar(prog_row.get("program_code")),
                 "program_name": _clean_scalar(prog_row.get("program_name")),
+                "institute": _clean_scalar(prog_row.get("institute")),
+                "program_family_id": _clean_scalar(prog_row.get("program_family_id")),
                 "domain": _clean_scalar(prog_row.get("domain")),
+                "career_track": _clean_scalar(prog_row.get("career_track")),
+                "level_rank": _clean_scalar(prog_row.get("level_rank")),
                 "program_level": _clean_scalar(prog_row.get("program_level")),
                 "duration": _clean_scalar(prog_row.get("duration")),
                 "skills_covered": _clean_scalar(prog_row.get("skills_covered")),
-                "program_description": _clean_scalar(prog_row.get("program_description")),
+                "program_summary": _clean_scalar(
+                    prog_row.get("program_summary")
+                    if pd.notna(prog_row.get("program_summary"))
+                    else prog_row.get("program_description")
+                ),
             }
 
     if current_prog_details is not None:
@@ -279,10 +302,19 @@ def sanitize_shortlisted_programs_for_ai(
                 "rank": int(rec.get("rank", idx)),
                 "program_code": prog_code,
                 "program_name": catalog_info.get("program_name", _clean_scalar(rec.get("program_name"))),
+                "institute": catalog_info.get("institute", _clean_scalar(rec.get("institute"))),
+                "program_family_id": catalog_info.get("program_family_id", _clean_scalar(rec.get("program_family_id"))),
                 "domain": catalog_info.get("domain", _clean_scalar(rec.get("domain"))),
+                "career_track": catalog_info.get("career_track", _clean_scalar(rec.get("career_track"))),
+                "level_rank": catalog_info.get("level_rank", _clean_scalar(rec.get("level_rank"))),
+                "min_seniority_level": catalog_info.get("min_seniority_level", _clean_scalar(rec.get("min_seniority_level"))),
                 "program_level": catalog_info.get("program_level", _clean_scalar(rec.get("program_level"))),
                 "duration": catalog_info.get("duration", _clean_scalar(rec.get("duration"))),
-                "program_description": catalog_info.get("program_description", "Not Provided"),
+                "program_summary": (
+                    catalog_info.get("program_summary")
+                    if catalog_info.get("program_summary", "Not Provided") != "Not Provided"
+                    else catalog_info.get("program_description", "Not Provided")
+                ),
                 "target_audience": catalog_info.get("target_audience", "Not Provided"),
                 "target_roles": catalog_info.get("target_roles", "Not Provided"),
                 "target_industries": catalog_info.get("target_industries", "Not Provided"),
@@ -294,15 +326,18 @@ def sanitize_shortlisted_programs_for_ai(
                 "maximum_experience_years": catalog_info.get(
                     "maximum_experience_years", _clean_scalar(rec.get("maximum_experience_years"))
                 ),
-                "qualification_requirements": catalog_info.get(
-                    "qualification_requirements", _clean_scalar(rec.get("qualification_requirements"))
+                "qualification_level_min": catalog_info.get(
+                    "qualification_level_min",
+                    catalog_info.get("qualification_requirements", _clean_scalar(rec.get("qualification_requirements"))),
                 ),
                 "engine_scores": {
                     "overall_match_score": rec.get("overall_match_score"),
-                    "current_program_relevance_score": rec.get("current_program_relevance_score"),
-                    "professional_relevance_score": rec.get("professional_relevance_score"),
-                    "experience_qualification_score": rec.get("experience_qualification_score"),
-                    "skill_progression_score": rec.get("skill_progression_score"),
+                    "level_and_seniority_fit_score": rec.get("level_and_seniority_fit_score"),
+                    "career_track_transition_score": rec.get("career_track_transition_score"),
+                    "skill_novelty_score": rec.get("skill_novelty_score"),
+                    "role_and_industry_fit_score": rec.get("role_and_industry_fit_score"),
+                    "goal_alignment_score": rec.get("goal_alignment_score"),
+                    "signals_summary": rec.get("signals_summary"),
                 },
                 "engine_evidence_reasons": list(rec.get("match_reasons", [])),
                 "engine_identified_gaps_and_verifications": list(rec.get("potential_gaps", [])),
@@ -398,9 +433,31 @@ def build_deterministic_explanation_for_program(
         if missing_fields
         else ""
     )
+
+    overall_sc = rec.get("overall_match_score", 0.0)
+    lvl_sc = rec.get("level_and_seniority_fit_score", rec.get("experience_qualification_score", 0.0))
+    trk_sc = rec.get("career_track_transition_score", rec.get("current_program_relevance_score", 0.0))
+    nov_sc = rec.get("skill_novelty_score", rec.get("skill_progression_score", 0.0))
+    rol_sc = rec.get("role_and_industry_fit_score", rec.get("professional_relevance_score", 0.0))
+    gol_sc = rec.get("goal_alignment_score")
+    sig_label = rec.get("signals_summary", "based on 4 signals")
+
+    if gol_sc is not None:
+        weight_breakdown_text = (
+            f"Scored {overall_sc}/100 ({sig_label}) using all 5 weighted factors: "
+            f"Level Step & Seniority Fit (30 pts: {lvl_sc}/100), Career Track Transition (20 pts: {trk_sc}/100), "
+            f"Skill Novelty (20 pts: {nov_sc}/100), Role & Industry Fit (20 pts: {rol_sc}/100), and Goal Alignment (10 pts: {gol_sc}/100)."
+        )
+    else:
+        weight_breakdown_text = (
+            f"Scored {overall_sc}/100 ({sig_label}, with Goal Alignment's 10 pts redistributed across the 4 active factors): "
+            f"Level Step & Seniority Fit (30 pts -> 33.3%: {lvl_sc}/100), Career Track Transition (20 pts -> 22.2%: {trk_sc}/100), "
+            f"Skill Novelty (20 pts -> 22.2%: {nov_sc}/100), and Role & Industry Fit (20 pts -> 22.2%: {rol_sc}/100)."
+        )
+
     why_this = (
         f"{prog_name} ({prog_code}) is recommended based on the student's {bg_summary}. "
-        f"{reason_summary}{assumption_note}"
+        f"{weight_breakdown_text} {reason_summary}{assumption_note}"
     ).strip()
 
     # 2. How it builds on their existing course (Learning progression)

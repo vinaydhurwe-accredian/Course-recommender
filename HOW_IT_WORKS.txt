@@ -1,0 +1,123 @@
+HOW THIS APP WORKS (SIMPLE GUIDE)
+===================================
+
+This app helps academic counsellors find the best "next course" for a student who has finished (or almost finished) their current course.
+
+It uses two CSV files in the `data/` folder:
+- `students_data.csv` (or `students.csv`): Information about the students.
+- `programs.csv`: Information about all available courses/programmes.
+
+
+----------------------------------------------------------------------
+PART 1: HOW THE APP WORKS (USER FLOW)
+----------------------------------------------------------------------
+
+1. Start & Load Data
+   When you open the app (`app.py`), it reads the student and course CSV files.
+   It cleans up extra spaces, fixes inconsistent labels (like "In Progress" vs "in_progress"), and checks for any missing data.
+
+2. Filter Eligible Students
+   Not every student is ready for a new course. The app only puts a student in the recommendation list if:
+   - Their status is "completed", OR
+   - Their status is "in_progress" AND they have completed at least 80% of their current course.
+   (Students who have "withdrawn" or are below 80% are excluded.)
+
+3. Screen 1: Dashboard
+   - Shows 4 summary cards at the top (Total Eligible Students, Nearing Completion, Completed, Available Programmes).
+   - Lets you search and filter students.
+   - Lets you pick a student and click "Open Student Profile" to go to Screen 2.
+
+4. Screen 2: Student Recommendation
+   - Shows the selected student's profile (their current course, job title, industry, experience, and degree).
+   - You can click "Generate Recommendations" to see the Top 3 best next courses for that student, along with scores, reasons, and an AI-written counsellor pitch.
+
+
+----------------------------------------------------------------------
+PART 2: HOW IT RECOMMENDS COURSES (STEP-BY-STEP LOGIC)
+----------------------------------------------------------------------
+
+The recommendation engine (`src/recommender.py`) is 100% Python math and rules. It does NOT use AI/LLM to pick or rank courses.
+
+Here is what happens step by step when you click "Generate Recommendations":
+
+Step 1: Remove the Student's Current Course
+   - The app looks at all courses in `programs.csv` and removes the course the student is currently taking (or just finished), so it never recommends the same course again.
+
+Step 2: Score Every Remaining Course (0 to 100 points)
+   The app uses a 5-Factor Scoring System totaling 100 points (while keeping the old 4-factor system commented out in the code for comparison):
+
+   +-------------------------------+--------+---------------------------------------------------------------------+
+   | Factor                        | Points | Logic                                                               |
+   +-------------------------------+--------+---------------------------------------------------------------------+
+   | 1. Level step & seniority fit |   30   | Highest when level_rank is one above the student's highest          |
+   |                               |        | completed level (+1) and seniority is at or just above              |
+   |                               |        | min_seniority_level (or minimum_experience_years).                  |
+   +-------------------------------+--------+---------------------------------------------------------------------+
+   | 2. Career track transition    |   20   | Lookup from a 4x4 track table (Technical, Domain Specialist,        |
+   |                               |        | Business Strategy, Leadership). E.g. Technical -> Leadership        |
+   |                               |        | scores high (95); Technical -> Technical scores low (40).           |
+   +-------------------------------+--------+---------------------------------------------------------------------+
+   | 3. Skill novelty              |   20   | Share of candidate skills_covered that is new to the student.       |
+   +-------------------------------+--------+---------------------------------------------------------------------+
+   | 4. Role and industry fit      |   20   | target_roles and target_industries vs student's designation         |
+   |                               |        | and current/previous industry.                                      |
+   +-------------------------------+--------+---------------------------------------------------------------------+
+   | 5. Goal alignment             |   10   | Only when goal_text exists ("based on 5 signals"); otherwise        |
+   |                               |        | redistributes the 10 points across the 4 factors and shows          |
+   |                               |        | "based on 4 signals" (or "based on N signals").                     |
+   +-------------------------------+--------+---------------------------------------------------------------------+
+   | TOTAL                         |  100   |                                                                     |
+   +-------------------------------+--------+---------------------------------------------------------------------+
+
+   How the Final Recommendation Score is Calculated & Shown on the Screen:
+   - WITH `goal_text` (5 signals active):
+     Final Score = (0.30 * Level & Seniority Fit)
+                 + (0.20 * Career Track Transition)
+                 + (0.20 * Skill Novelty)
+                 + (0.20 * Role & Industry Fit)
+                 + (0.10 * Goal Alignment)
+     Shown in the final recommendation header and cards as: "based on 5 signals" (30% / 20% / 20% / 20% / 10%).
+
+   - WITHOUT `goal_text` (4 signals active — 10 points redistributed over the remaining 90 base points):
+     - Level Step & Seniority Fit: 30 / 90 = 33.3% (up to 33.3 pts)
+     - Career Track Transition:    20 / 90 = 22.2% (up to 22.2 pts)
+     - Skill Novelty:              20 / 90 = 22.2% (up to 22.2 pts)
+     - Role & Industry Fit:        20 / 90 = 22.2% (up to 22.2 pts)
+     - Goal Alignment:             Redistributed (0%)
+     Shown in the final recommendation header and cards as: "based on 4 signals" (or "based on N signals"), along with each factor's raw score out of 100 AND its exact weighted point contribution to the 100-point total.
+
+   (Note: The old 4-factor weights — Current Program Relevance 40%, Professional Relevance 25%, Experience & Qualification Fit 20%, Skill Progression 15% — are preserved as comments in `config.py`, `src/recommender.py`, and `src/ui_components.py`.)
+
+Step 3: Calculate Total Score & Rank
+   - All candidate courses are scored out of 100 and sorted from highest Total Score to lowest.
+
+Step 4: Pick the Top 3
+   - The app picks the Top 3 highest-scoring courses (this number is controlled by `top_k: 3` in `config.py`).
+   - For each of the 3 courses, it also generates plain-English bullet points explaining which factors matched (e.g., "Matches your 8 years of experience", "Builds on your AI background").
+
+
+----------------------------------------------------------------------
+PART 3: WHAT IS THE LLM (AI) DOING?
+----------------------------------------------------------------------
+
+The LLM (powered by Groq API in `src/ai_explainer.py`) is ONLY used as a writing assistant after the Top 3 courses are already chosen.
+
+What the LLM DOES:
+1. Takes the student's non-personal academic/work profile + the Top 3 recommended courses.
+2. Writes a clear, easy-to-read explanation for each of the 3 courses:
+   - Why this programme fits the student
+   - How it helps their learning progression
+   - How it relates to their job and industry
+3. Writes a short "Counsellor Pitch" (a ready-to-use message a counsellor can copy and send/say to the student).
+
+What the LLM DOES NOT DO:
+- It does NOT choose the courses.
+- It does NOT calculate or change any scores.
+- It does NOT change the ranking order (1st, 2nd, 3rd).
+- It does NOT invent new courses or fake details.
+
+Privacy Protection:
+Before sending anything to the LLM, the app strips out all personal information (PII). It NEVER sends student IDs, names, emails, phone numbers, addresses, or dates of birth. It only sends safe fields like job title, industry, years of experience, degree, and current course.
+
+Fallback:
+If the Groq API key is missing or the API fails, the app still works! It simply falls back to showing the Python-generated reasons without the AI-written pitch.

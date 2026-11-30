@@ -14,11 +14,12 @@ An internal academic counselling and programme progression web application built
   - Automatically filters the recommendation queue to include only students who have **completed** their programme (`100%`) or are **in progress with $\ge$ 80% completion** (configurable via `MIN_COMPLETION_PERCENTAGE`).
   - Excludes **withdrawn** students and students below 80% completion.
 - **Explainable Multi-Factor Recommendation Engine (`src/recommender.py`)**
-  - Scores and ranks candidate programmes out of **100** across four configurable weighted dimensions:
-    1. **Current Programme Relevance (40%)** — Domain continuity, complementary cross-domain progression, description/audience alignment, and seniority tier progression.
-    2. **Professional Relevance (25%)** — Alignment between student designation/industry and programme `target_roles` / `target_industries`.
-    3. **Experience & Qualification Fit (20%)** — Evaluates `experience_years` against `minimum_experience_years` as a suitability factor (never hard-rejects) and flags unverifiable free-text prerequisites (e.g., $>50\%$ marks, SOP, MAST/interview) for counsellor verification.
-    4. **Skill Progression (15%)** — Evaluates how candidate `skills_covered` reinforce existing foundations while introducing new executive capabilities.
+  - Scores and ranks candidate programmes out of **100 points** across five configurable weighted pillars (while keeping the previous 4-factor model commented out for comparison):
+    1. **Level Step & Seniority Fit (30 points)** — Highest when `level_rank` is one above the student's highest completed level (`+1`) and seniority is at or just above `min_seniority_level` (or `minimum_experience_years`).
+    2. **Career Track Transition (20 points)** — Lookup from a 4×4 track transition table (`Technical`, `Domain Specialist`, `Business Strategy`, `Leadership`; e.g., `Technical -> Leadership` scores high, `Technical -> Technical` scores low).
+    3. **Skill Novelty (20 points)** — Share of candidate `skills_covered` that is new to the student compared to their current programme.
+    4. **Role & Industry Fit (20 points)** — Alignment between `target_roles` and `target_industries` vs. the student's `designation` and `current_industry` / `previous_industry`.
+    5. **Goal Alignment (10 points)** — Evaluated when `goal_text` exists (`"based on 5 signals"`); otherwise its 10 points are redistributed proportionally across the 4 active pillars (`33.3%`, `22.2%`, `22.2%`, `22.2%`) and displayed as `"based on 4 signals"` (or `"based on N signals"`).
   - Strictly excludes the student's current programme from recommendations.
   - Supports optional **Domain** filtering (`All Domains` or any specific domain from `programs.csv`).
 - **Privacy-Safe GenAI Explanations & Pitching Layer (`src/ai_explainer.py`)**

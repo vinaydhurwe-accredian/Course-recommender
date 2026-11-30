@@ -146,8 +146,21 @@ def clean_programs_dataframe(df: pd.DataFrame) -> pd.DataFrame:
             df = df.dropna(subset=["program_code", "program_name"], how="all").reset_index(drop=True)
 
     # Convert numerical fields
-    numeric_cols = ["minimum_experience_years", "maximum_experience_years"]
+    # Old numeric columns:
+    # numeric_cols = ["minimum_experience_years", "maximum_experience_years"]
+    numeric_cols = [
+        "level_rank",
+        "min_seniority_level",
+        "minimum_experience_years",
+        "maximum_experience_years",
+    ]
     df = convert_numeric_columns(df, numeric_cols)
+
+    # Normalize career_track trailing punctuation (e.g. 'Technology Leadership;')
+    if "career_track" in df.columns:
+        df["career_track"] = df["career_track"].apply(
+            lambda x: str(x).strip().rstrip(";,").strip() if pd.notna(x) else pd.NA
+        )
 
     # Support multiple values separated by "|" in roles, industries and skills fields (plus domain)
     multi_value_cols = ["target_roles", "target_industries", "skills_covered", "domain"]

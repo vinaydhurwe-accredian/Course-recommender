@@ -33,7 +33,7 @@ st.set_page_config(
 
 
 @st.cache_data(show_spinner=False)
-def load_and_validate_application_data() -> Dict[str, Any]:
+def load_and_validate_application_data(_schema_version: str = "v2_5factor_weights") -> Dict[str, Any]:
     """Load, clean, and validate students and programmes datasets."""
     programs_df = load_programs_data(clean=True)
     students_df = load_students_data(clean=True)
@@ -232,7 +232,7 @@ def render_student_recommendation_screen(data_bundle: Dict[str, Any]) -> None:
 
     domain_options = get_unique_domains_from_programs(programs_df)
 
-    ctrl_col1, ctrl_col2 = st.columns([3.2, 1.8], gap="medium")
+    ctrl_col1, ctrl_col2, ctrl_col3 = st.columns([2.0, 2.0, 1.4], gap="medium")
     with ctrl_col1:
         selected_domain = st.selectbox(
             "Explore programmes in a specific domain",
@@ -242,6 +242,19 @@ def render_student_recommendation_screen(data_bundle: Dict[str, Any]) -> None:
             key="rec_domain_selector",
         )
     with ctrl_col2:
+        default_goal = (
+            str(student_row.get("goal_text")).strip()
+            if pd.notna(student_row.get("goal_text")) and str(student_row.get("goal_text")).strip()
+            else ""
+        )
+        goal_text_input = st.text_input(
+            "Student Goal (optional goal_text)",
+            value=default_goal,
+            placeholder="e.g. Transition into CXO / Chief AI Officer role...",
+            help="When provided, activates Goal Alignment (10 pts). When blank, those 10 pts are redistributed across the other 4 factors.",
+            key="rec_goal_text_input",
+        )
+    with ctrl_col3:
         st.markdown("<div style='height: 1.72rem;'></div>", unsafe_allow_html=True)
         generate_clicked = st.button(
             "Generate Recommendations",
@@ -255,9 +268,12 @@ def render_student_recommendation_screen(data_bundle: Dict[str, Any]) -> None:
         then invoke GenAI layer to generate reasons and suggested pitching angles.
         """
         st.session_state["copied_pitch_code"] = None
+        student_for_eval = student_row.copy()
+        if goal_text_input and goal_text_input.strip():
+            student_for_eval["goal_text"] = goal_text_input.strip()
         recommender = CourseRecommender(programs_df=programs_df, config=RECOMMENDATION_CONFIG)
         eval_payload = recommender.evaluate_student_recommendations(
-            student_record=student_row,
+            student_record=student_for_eval,
             top_k=int(RECOMMENDATION_CONFIG.get("top_k", 3)),
             preferred_domain=selected_domain,
         )
@@ -290,6 +306,14 @@ def render_student_recommendation_screen(data_bundle: Dict[str, Any]) -> None:
         _run_recommendation_and_ai_pipeline()
 
     recommendation_result = st.session_state.get("recommendation_result")
+    # Auto-refresh if session state holds a result from an older scoring schema
+    if (
+        recommendation_result
+        and recommendation_result.get("student_id") == chosen_student_id
+        and "signals_summary" not in recommendation_result
+    ):
+        _run_recommendation_and_ai_pipeline()
+        recommendation_result = st.session_state.get("recommendation_result")
     if recommendation_result and recommendation_result.get("student_id") == chosen_student_id:
         def _handle_generate_again() -> None:
             _run_recommendation_and_ai_pipeline()

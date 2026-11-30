@@ -28,13 +28,46 @@ class TestRecommendationEngine(unittest.TestCase):
         cls.recommender = CourseRecommender(cls.programs_df, config=RECOMMENDATION_CONFIG)
 
     def test_configured_weights_sum_to_one(self) -> None:
-        """Verify starting weights in config.py match 40%, 25%, 20%, 15% and sum to 1.0."""
-        weights = normalize_weights()
-        self.assertAlmostEqual(weights["current_program_relevance"], 0.40, places=4)
-        self.assertAlmostEqual(weights["professional_relevance"], 0.25, places=4)
-        self.assertAlmostEqual(weights["experience_qualification_fit"], 0.20, places=4)
-        self.assertAlmostEqual(weights["skill_progression"], 0.15, places=4)
-        self.assertAlmostEqual(sum(weights.values()), 1.0, places=6)
+        """Verify new 5-factor weights (30%, 20%, 20%, 20%, 10%) and redistribution when goal_text is absent."""
+        # Old 4-factor weights test (commented out):
+        # weights = normalize_weights()
+        # self.assertAlmostEqual(weights["current_program_relevance"], 0.40, places=4)
+        # self.assertAlmostEqual(weights["professional_relevance"], 0.25, places=4)
+        # self.assertAlmostEqual(weights["experience_qualification_fit"], 0.20, places=4)
+        # self.assertAlmostEqual(weights["skill_progression"], 0.15, places=4)
+        # self.assertAlmostEqual(sum(weights.values()), 1.0, places=6)
+
+        weights_with_goal = normalize_weights(has_goal_text=True)
+        self.assertAlmostEqual(weights_with_goal["level_and_seniority_fit"], 0.30, places=4)
+        self.assertAlmostEqual(weights_with_goal["career_track_transition"], 0.20, places=4)
+        self.assertAlmostEqual(weights_with_goal["skill_novelty"], 0.20, places=4)
+        self.assertAlmostEqual(weights_with_goal["role_and_industry_fit"], 0.20, places=4)
+        self.assertAlmostEqual(weights_with_goal["goal_alignment"], 0.10, places=4)
+        self.assertAlmostEqual(sum(weights_with_goal.values()), 1.0, places=6)
+
+        weights_no_goal = normalize_weights(has_goal_text=False)
+        self.assertAlmostEqual(weights_no_goal["level_and_seniority_fit"], 30.0 / 90.0, places=4)
+        self.assertAlmostEqual(weights_no_goal["career_track_transition"], 20.0 / 90.0, places=4)
+        self.assertAlmostEqual(weights_no_goal["skill_novelty"], 20.0 / 90.0, places=4)
+        self.assertAlmostEqual(weights_no_goal["role_and_industry_fit"], 20.0 / 90.0, places=4)
+        self.assertAlmostEqual(weights_no_goal["goal_alignment"], 0.0, places=4)
+        self.assertAlmostEqual(sum(weights_no_goal.values()), 1.0, places=6)
+
+    def test_goal_alignment_and_signals_redistribution(self) -> None:
+        """Verify goal_alignment is redistributed and shows 'based on 4 signals' when goal_text is absent, and 'based on 5 signals' when present."""
+        student_no_goal = self.students_df.iloc[0].copy()
+        eval_no_goal = self.recommender.evaluate_student_recommendations(student_no_goal, top_k=3)
+        self.assertFalse(eval_no_goal["has_goal_text"])
+        self.assertEqual(eval_no_goal["signals_summary"], "based on 4 signals")
+        self.assertIsNone(eval_no_goal["recommendations"][0]["goal_alignment_score"])
+
+        student_with_goal = self.students_df.iloc[0].copy()
+        student_with_goal["goal_text"] = "Transition into a Chief Digital and AI Officer (CDAIO) boardroom leadership role"
+        eval_with_goal = self.recommender.evaluate_student_recommendations(student_with_goal, top_k=3)
+        self.assertTrue(eval_with_goal["has_goal_text"])
+        self.assertEqual(eval_with_goal["signals_summary"], "based on 5 signals")
+        self.assertIsNotNone(eval_with_goal["recommendations"][0]["goal_alignment_score"])
+        self.assertGreater(eval_with_goal["recommendations"][0]["goal_alignment_score"], 0.0)
 
     def test_never_recommends_current_program(self) -> None:
         """Step 2 & 6: Ensure a student's current programme is never included in recommendations."""

@@ -10,21 +10,41 @@ from src.data_loader import (
     standardize_program_code,
 )
 
+# Old required program columns (commented out after programs.csv schema update):
+# REQUIRED_PROGRAM_COLUMNS = [
+#     "program_code",
+#     "program_name",
+#     "domain",
+#     "program_description",
+#     "target_audience",
+#     "target_roles",
+#     "target_industries",
+#     "skills_covered",
+#     "prerequisites",
+#     "program_level",
+#     "minimum_experience_years",
+#     "maximum_experience_years",
+#     "qualification_requirements",
+#     "duration",
+# ]
+
 REQUIRED_PROGRAM_COLUMNS = [
     "program_code",
     "program_name",
+    "program_summary",
+    "institute",
+    "program_family_id",
     "domain",
-    "program_description",
-    "target_audience",
+    "career_track",
+    "level_rank",
+    "min_seniority_level",
+    "minimum_experience_years",
+    "qualification_level_min",
     "target_roles",
     "target_industries",
     "skills_covered",
-    "prerequisites",
-    "program_level",
-    "minimum_experience_years",
-    "maximum_experience_years",
-    "qualification_requirements",
     "duration",
+    "positioning_note",
 ]
 
 REQUIRED_STUDENT_COLUMNS = [
