@@ -1,16 +1,20 @@
 """Data loading and cleaning module for student and program datasets."""
+import logging
 import re
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional, Tuple
 import pandas as pd
 
 from config import (
     PROGRAMS_FILE,
+    PROGRAMS_LOWER_FALLBACK_FILE,
     STUDENTS_FILE,
     STUDENTS_DATA_FALLBACK_FILE,
     MIN_COMPLETION_PERCENTAGE,
     RECOMMENDATION_CONFIG,
 )
+
+logger = logging.getLogger(__name__)
 
 
 ENROLLMENT_STATUS_MAP = {
@@ -31,6 +35,26 @@ ENROLLMENT_STATUS_MAP = {
     "canceled": "withdrawn",
 }
 
+CANONICAL_PROGRAM_COLUMN_ALIASES = {
+    "target_function": "target_function",
+    "target function": "target_function",
+    "max_seniority_level": "max_seniority_level",
+    "max_seniority level": "max_seniority_level",
+    "max seniority level": "max_seniority_level",
+    "min_seniority_level": "min_seniority_level",
+    "min_seniority level": "min_seniority_level",
+    "min seniority level": "min_seniority_level",
+}
+
+
+def get_programs_csv_path() -> Path:
+    """Resolve the program catalogue CSV path (supports Programs.csv and programs.csv)."""
+    if PROGRAMS_FILE.exists():
+        return PROGRAMS_FILE
+    if PROGRAMS_LOWER_FALLBACK_FILE.exists():
+        return PROGRAMS_LOWER_FALLBACK_FILE
+    return PROGRAMS_FILE
+
 
 def get_students_csv_path() -> Path:
     """Resolve the student CSV path, supporting both students.csv and students_data.csv."""
@@ -42,9 +66,18 @@ def get_students_csv_path() -> Path:
 
 
 def clean_column_names(df: pd.DataFrame) -> pd.DataFrame:
-    """Remove leading and trailing spaces from DataFrame column names."""
+    """Trim whitespace from column names and normalize known catalogue header variants."""
     df = df.copy()
-    df.columns = [str(col).strip() for col in df.columns]
+    cleaned_cols: List[str] = []
+    for col in df.columns:
+        raw = str(col).strip()
+        key = re.sub(r"\s+", " ", raw.lower())
+        canonical = CANONICAL_PROGRAM_COLUMN_ALIASES.get(key)
+        if canonical:
+            cleaned_cols.append(canonical)
+        else:
+            cleaned_cols.append(raw)
+    df.columns = cleaned_cols
     return df
 
 
@@ -73,11 +106,50 @@ def standardize_program_codes_series(series: pd.Series) -> pd.Series:
     return series.apply(standardize_program_code)
 
 
+def parse_enrollment_status_and_pct(
+    status_val: Any, pct_val: Any = None
+) -> Tuple[Optional[str], Optional[float]]:
+    """Parse enrollment status and optional completion %.
+
+    Handles both separate columns (status='in_progress', pct=82) and combined strings
+    such as 'completed (100%)' or 'in_progress (82%)'.
+    """
+    parsed_pct: Optional[float] = None
+    if pct_val is not None and pd.notna(pct_val):
+        try:
+            parsed_pct = float(str(pct_val).strip().rstrip("%"))
+        except (ValueError, TypeError):
+            parsed_pct = None
+
+    if status_val is None or pd.isna(status_val):
+        return None, parsed_pct
+
+    raw_str = str(status_val).strip()
+    if not raw_str:
+        return None, parsed_pct
+
+    # Check for embedded percentage like 'in_progress (82%)' or 'completed (100%)'
+    m = re.search(r"\(\s*(\d+(?:\.\d+)?)\s*%?\s*\)", raw_str)
+    if m:
+        if parsed_pct is None:
+            try:
+                parsed_pct = float(m.group(1))
+            except ValueError:
+                pass
+        raw_str = re.sub(r"\(\s*\d+(?:\.\d+)?\s*%?\s*\)", "", raw_str).strip()
+
+    norm_status = standardize_enrollment_status(raw_str)
+    if norm_status == "completed" and parsed_pct is None:
+        parsed_pct = 100.0
+    return norm_status, parsed_pct
+
+
 def standardize_enrollment_status(status: object) -> Optional[str]:
     """Standardize enrollment_status values such as 'completed', 'in_progress', and 'withdrawn'."""
     if pd.isna(status):
         return None
-    raw = re.sub(r"\s+", " ", str(status).strip().lower())
+    raw = re.sub(r"\(\s*\d+(?:\.\d+)?\s*%?\s*\)", "", str(status))
+    raw = re.sub(r"\s+", " ", raw.strip().lower())
     if not raw:
         return None
     if raw in ENROLLMENT_STATUS_MAP:
@@ -87,12 +159,7 @@ def standardize_enrollment_status(status: object) -> Optional[str]:
 
 
 def parse_multi_value_field(value: object) -> List[str]:
-    """Parse fields containing multiple values separated by '|' (or ';') into a clean list of strings.
-
-    Supports pipe '|' primarily as required, and also falls back to ';' when '|' is not present
-    (or splits on both '|' and ';') to cleanly handle existing catalog formatting without breaking
-    parenthetical expressions.
-    """
+    """Parse fields containing multiple values separated by '|', ';', or ',' into a clean list of strings."""
     if pd.isna(value) or value is None:
         return []
     if isinstance(value, list):
@@ -101,19 +168,82 @@ def parse_multi_value_field(value: object) -> List[str]:
     if not text:
         return []
 
-    # Split by pipe '|' or semicolon ';'
     if "|" in text or ";" in text:
         parts = re.split(r"[|;]+", text)
     else:
-        # If neither '|' nor ';' is present, check if comma-separated outside parentheses
         parts = re.split(r",(?![^()]*\))", text)
 
-    cleaned_parts = []
+    cleaned_parts: List[str] = []
     for part in parts:
         item = part.strip()
         if item and item not in cleaned_parts:
             cleaned_parts.append(item)
     return cleaned_parts
+
+
+STANDALONE_TOOL_ITEMS = {
+    "chatgpt",
+    "claude",
+    "gemini",
+    "notebooklm",
+    "perplexity",
+    "gamma",
+    "airtable",
+    "sora",
+    "copilot",
+    "copilot studio",
+    "excel",
+    "power bi",
+    "zapier",
+    "n8n",
+    "knime",
+    "alteryx",
+    "lovable",
+    "langchain",
+    "langchain lite",
+    "crewai",
+    "dify",
+    "hugging face",
+    "openrouter",
+    "google colab",
+    "cursor",
+    "bubble",
+    "jasper",
+    "python",
+    "keras",
+    "tensorflow",
+}
+
+
+def parse_normalized_skills(value: object) -> List[str]:
+    """Normalize skills_covered by splitting on ';', '|' or ',', lowercasing, and dropping
+    'Tools:' clauses as well as standalone tool-name items before overlap computation."""
+    if pd.isna(value) or value is None:
+        return []
+    if isinstance(value, list):
+        raw_items = [str(v) for v in value]
+    else:
+        text = str(value).strip()
+        if not text:
+            return []
+        # Split on ';' or '|' first so a 'Tools: a, b, c' clause is dropped as a whole before any comma split
+        if ";" in text or "|" in text:
+            raw_items = re.split(r"[;|]+", text)
+        else:
+            raw_items = re.split(r",(?![^()]*\))", text)
+
+    normalized: List[str] = []
+    seen = set()
+    for item in raw_items:
+        cleaned = re.sub(r"\s+", " ", item.strip().lower())
+        if not cleaned or cleaned.startswith("tools:"):
+            continue
+        if cleaned in STANDALONE_TOOL_ITEMS or re.match(r"^\d+\+?\s*(?:genai\s+)?tools$", cleaned):
+            continue
+        if cleaned not in seen:
+            seen.add(cleaned)
+            normalized.append(cleaned)
+    return normalized
 
 
 def normalize_pipe_separated_string(value: object) -> Optional[str]:
@@ -141,32 +271,37 @@ def clean_programs_dataframe(df: pd.DataFrame) -> pd.DataFrame:
 
     if "program_code" in df.columns:
         df["program_code"] = standardize_program_codes_series(df["program_code"])
-        # Drop rows where program_code as well as program_name are both missing
         if "program_name" in df.columns:
             df = df.dropna(subset=["program_code", "program_name"], how="all").reset_index(drop=True)
 
     # Convert numerical fields
-    # Old numeric columns:
-    # numeric_cols = ["minimum_experience_years", "maximum_experience_years"]
     numeric_cols = [
         "level_rank",
         "min_seniority_level",
+        "max_seniority_level",
         "minimum_experience_years",
         "maximum_experience_years",
     ]
     df = convert_numeric_columns(df, numeric_cols)
 
-    # Normalize career_track trailing punctuation (e.g. 'Technology Leadership;')
+    # Normalize career_track and target_function (lowercase, strip punctuation/whitespace)
     if "career_track" in df.columns:
         df["career_track"] = df["career_track"].apply(
-            lambda x: str(x).strip().rstrip(";,").strip() if pd.notna(x) else pd.NA
+            lambda x: str(x).strip().rstrip(";,").strip().lower() if pd.notna(x) else pd.NA
+        )
+    if "target_function" in df.columns:
+        df["target_function"] = df["target_function"].apply(
+            lambda x: str(x).strip().rstrip(";,").strip().lower() if pd.notna(x) else pd.NA
         )
 
-    # Support multiple values separated by "|" in roles, industries and skills fields (plus domain)
+    # Multi-value parsed lists
     multi_value_cols = ["target_roles", "target_industries", "skills_covered", "domain"]
     for col in multi_value_cols:
         if col in df.columns:
             df[f"{col}_list"] = df[col].apply(parse_multi_value_field)
+
+    if "skills_covered" in df.columns:
+        df["skills_normalized"] = df["skills_covered"].apply(parse_normalized_skills)
 
     return df
 
@@ -188,13 +323,23 @@ def clean_students_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         df["current_program_code"] = standardize_program_codes_series(df["current_program_code"])
 
     if "enrollment_status" in df.columns:
-        df["enrollment_status"] = df["enrollment_status"].apply(standardize_enrollment_status)
+        has_pct_col = "completion_percentage" in df.columns
+        statuses: List[Optional[str]] = []
+        pcts: List[Optional[float]] = []
+        for idx, row in df.iterrows():
+            st_val, pct_val = parse_enrollment_status_and_pct(
+                row.get("enrollment_status"),
+                row.get("completion_percentage") if has_pct_col else None,
+            )
+            statuses.append(st_val)
+            pcts.append(pct_val)
+        df["enrollment_status"] = statuses
+        df["completion_percentage"] = pcts
 
     # Convert numerical fields
     numeric_cols = ["completion_percentage", "completion_year", "experience_years"]
     df = convert_numeric_columns(df, numeric_cols)
 
-    # Support pipe-separated multi-values in student industry/designation fields if present
     student_multi_cols = ["current_industry", "previous_industry", "designation"]
     for col in student_multi_cols:
         if col in df.columns:
@@ -219,7 +364,10 @@ def is_student_eligible_for_recommendation(
             RECOMMENDATION_CONFIG.get("min_completion_threshold", MIN_COMPLETION_PERCENTAGE)
         )
 
-    status = standardize_enrollment_status(student_row.get("enrollment_status"))
+    status, comp_pct = parse_enrollment_status_and_pct(
+        student_row.get("enrollment_status"),
+        student_row.get("completion_percentage"),
+    )
     if not status or status == "withdrawn":
         return False
 
@@ -227,8 +375,7 @@ def is_student_eligible_for_recommendation(
         return True
 
     if status == "in_progress":
-        comp_pct = student_row.get("completion_percentage")
-        if pd.isna(comp_pct):
+        if comp_pct is None or pd.isna(comp_pct):
             return False
         try:
             return float(comp_pct) >= min_completion_percentage
@@ -242,10 +389,7 @@ def get_recommendation_queue(
     students_df: pd.DataFrame,
     min_completion_percentage: Optional[float] = None,
 ) -> pd.DataFrame:
-    """Filter and return the DataFrame of students eligible for the recommendation queue.
-
-    Also adds an `is_eligible` boolean column and `eligibility_reason` explanation column to a copy.
-    """
+    """Filter and return the DataFrame of students eligible for the recommendation queue."""
     if min_completion_percentage is None:
         min_completion_percentage = float(
             RECOMMENDATION_CONFIG.get("min_completion_threshold", MIN_COMPLETION_PERCENTAGE)
@@ -267,7 +411,7 @@ def annotate_student_eligibility(
     students_df: pd.DataFrame,
     min_completion_percentage: Optional[float] = None,
 ) -> pd.DataFrame:
-    """Return a copy of students_df with `is_eligible` and `ineligibility_reason` columns."""
+    """Return a copy of students_df with `is_eligible` and `eligibility_reason` columns."""
     if min_completion_percentage is None:
         min_completion_percentage = float(
             RECOMMENDATION_CONFIG.get("min_completion_threshold", MIN_COMPLETION_PERCENTAGE)
@@ -278,8 +422,10 @@ def annotate_student_eligibility(
     reasons = []
 
     for _, row in df.iterrows():
-        status = standardize_enrollment_status(row.get("enrollment_status"))
-        comp_pct = row.get("completion_percentage")
+        status, comp_pct = parse_enrollment_status_and_pct(
+            row.get("enrollment_status"),
+            row.get("completion_percentage"),
+        )
 
         if status == "withdrawn":
             eligible_flags.append(False)
@@ -288,13 +434,13 @@ def annotate_student_eligibility(
             eligible_flags.append(True)
             reasons.append("Eligible (Completed current programme).")
         elif status == "in_progress":
-            if pd.notna(comp_pct) and float(comp_pct) >= min_completion_percentage:
+            if comp_pct is not None and pd.notna(comp_pct) and float(comp_pct) >= min_completion_percentage:
                 eligible_flags.append(True)
                 reasons.append(
                     f"Eligible (In progress with {float(comp_pct):.0f}% >= {min_completion_percentage:.0f}% threshold)."
                 )
             else:
-                pct_str = f"{float(comp_pct):.0f}%" if pd.notna(comp_pct) else "missing"
+                pct_str = f"{float(comp_pct):.0f}%" if comp_pct is not None and pd.notna(comp_pct) else "missing"
                 eligible_flags.append(False)
                 reasons.append(
                     f"In progress completion ({pct_str}) is below {min_completion_percentage:.0f}% threshold."
@@ -308,14 +454,27 @@ def annotate_student_eligibility(
     return df
 
 
-def load_programs_data(file_path: Optional[Path] = None, clean: bool = True) -> pd.DataFrame:
-    """Load programs CSV into a pandas DataFrame and optionally clean/standardize it."""
-    path = Path(file_path) if file_path else PROGRAMS_FILE
+def load_programs_data(
+    file_path: Optional[Path] = None,
+    clean: bool = True,
+    validate: bool = True,
+) -> pd.DataFrame:
+    """Load programs CSV into a pandas DataFrame, clean/standardize, and validate catalogue rules.
+
+    When `validate=True` (default), fails loudly with ValueError if required columns or allowed
+    domain values are invalid, and logs data-quality warnings for blank minimum_experience_years
+    or qualification_level_min.
+    """
+    path = Path(file_path) if file_path else get_programs_csv_path()
     if not path.exists():
         raise FileNotFoundError(f"Programs data file not found at: {path}")
     df = pd.read_csv(path)
     if clean:
         df = clean_programs_dataframe(df)
+    if validate:
+        from src.data_validator import validate_programs_catalog
+
+        validate_programs_catalog(df, raise_on_error=True, emit_warnings=True)
     return df
 
 

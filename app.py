@@ -5,6 +5,8 @@ import streamlit as st
 
 from config import BASE_DIR, MIN_COMPLETION_PERCENTAGE, RECOMMENDATION_CONFIG
 from src.data_loader import (
+    get_programs_csv_path,
+    get_students_csv_path,
     load_programs_data,
     load_students_data,
     get_recommendation_queue,
@@ -33,7 +35,11 @@ st.set_page_config(
 
 
 @st.cache_data(show_spinner=False)
-def load_and_validate_application_data(_schema_version: str = "v2_5factor_weights") -> Dict[str, Any]:
+def load_and_validate_application_data(
+    _schema_version: str = "v4_programmatch_yaml",
+    _programs_mtime: float = 0.0,
+    _students_mtime: float = 0.0,
+) -> Dict[str, Any]:
     """Load, clean, and validate students and programmes datasets."""
     programs_df = load_programs_data(clean=True)
     students_df = load_students_data(clean=True)
@@ -310,7 +316,7 @@ def render_student_recommendation_screen(data_bundle: Dict[str, Any]) -> None:
     if (
         recommendation_result
         and recommendation_result.get("student_id") == chosen_student_id
-        and "signals_summary" not in recommendation_result
+        and "derived_fields" not in recommendation_result
     ):
         _run_recommendation_and_ai_pipeline()
         recommendation_result = st.session_state.get("recommendation_result")
@@ -360,7 +366,12 @@ def main() -> None:
         st.session_state["copied_pitch_code"] = None
 
     try:
-        data_bundle = load_and_validate_application_data()
+        prog_path = get_programs_csv_path()
+        stu_path = get_students_csv_path()
+        data_bundle = load_and_validate_application_data(
+            _programs_mtime=prog_path.stat().st_mtime if prog_path.exists() else 0.0,
+            _students_mtime=stu_path.stat().st_mtime if stu_path.exists() else 0.0,
+        )
     except Exception as exc:
         render_app_header("Student Next-Course Recommendation System")
         st.error(f"Failed to load application data: {exc}")

@@ -1,343 +1,539 @@
-"""Explainable Next-Course Recommendation Engine.
+"""Rule-based ProgramMatch AI Recommendation Engine.
 
-Independently identifies and ranks suitable next programmes by analysing the student's existing
-academic and professional profile against the available programme catalogue in `programs.csv`.
+Implements:
+1. Config-driven derived student fields (function, seniority_level, highest_completed_level,
+   known_domains, known_tracks, known_skills, qualification_ordinal).
+2. Hard eligibility gates (run before scoring, with per-program removal reasons).
+3. Config-driven 5-factor scoring (Function fit 30, Complement & novelty 25,
+   Seniority & experience band 20, Level step 15, Goal & industry 10 with proportional
+   redistribution when goal_text is empty).
+4. Post-scoring re-ranking (one program per program_family_id with institute alternatives,
+   career_track diversity cap <= 2 in top 3, deterministic tiebreak, minimum score threshold).
+5. Strictly template-based reasons (no free-text claims) and PII-free JSONL audit logging.
 """
+from __future__ import annotations
+
+import logging
 import re
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 import pandas as pd
 
 from config import RECOMMENDATION_CONFIG
-from src.data_loader import parse_multi_value_field, standardize_program_code
+from src.config_loader import get_config_versions, load_all_configs
+from src.data_loader import (
+    parse_enrollment_status_and_pct,
+    parse_multi_value_field,
+    parse_normalized_skills,
+    standardize_program_code,
+)
+from src.recommendation_logger import (
+    build_recommendation_log_entry,
+    log_recommendation_event,
+    safe_student_identifier,
+)
 
+logger = logging.getLogger(__name__)
 
-STOPWORDS: Set[str] = {
-    "a", "an", "and", "are", "as", "at", "batch", "be", "build", "builds", "by", "can",
-    "certificate", "certification", "certified", "class", "classes", "course", "courses",
-    "covers", "designed", "development", "edition", "education", "for", "from", "hours",
-    "in", "includes", "including", "into", "is", "it", "its", "live", "module", "modules",
-    "month", "months", "more", "new", "no", "not", "of", "offered", "on", "online", "or",
-    "other", "others", "overall", "part", "past", "pillar", "pillars", "plus", "practical",
-    "prepares", "program", "programme", "programmes", "programs", "real", "required",
-    "school", "session", "sessions", "so", "specified", "stated", "status", "such",
-    "taught", "that", "the", "their", "them", "then", "these", "they", "this", "those",
-    "three", "through", "to", "tools", "total", "two", "up", "use", "using", "various",
-    "want", "whether", "which", "who", "will", "with", "work", "working", "world", "year",
-    "years", "accredian", "iim", "iit", "xlri", "sp", "jain", "visakhapatnam", "iimv",
-    "ranchi", "lucknow", "raipur", "trichy", "jammu", "amritsar", "kashipur", "hyderabad",
-    "kanpur", "delhi", "ncr", "jamshedpur",
+TOKEN_STOPWORDS: Set[str] = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "into",
+    "is", "it", "its", "of", "on", "or", "the", "to", "with", "using", "via",
+    "program", "programme", "course", "executive", "certificate", "certification",
+    "tools", "skills", "leading", "lead", "business", "management",
 }
 
-SYNONYM_MAP: Dict[str, str] = {
-    "genai": "generative_ai",
-    "llm": "large_language_models",
-    "llms": "large_language_models",
-    "ml": "machine_learning",
-    "dl": "deep_learning",
-    "nlp": "natural_language_processing",
-    "hr": "human_resources",
-    "hrm": "human_resources",
-    "shrm": "human_resources",
-    "hrbp": "human_resources",
-    "chro": "chief_human_resources_officer",
-    "chros": "chief_human_resources_officer",
-    "cto": "chief_technology_officer",
-    "ctos": "chief_technology_officer",
-    "cdaio": "chief_digital_ai_officer",
-    "cdo": "chief_digital_ai_officer",
-    "ceo": "chief_executive_officer",
-    "ceos": "chief_executive_officer",
-    "coo": "chief_operating_officer",
-    "coos": "chief_operating_officer",
-    "cfo": "chief_financial_officer",
-    "cfos": "chief_financial_officer",
-    "cxo": "cxo_executive",
-    "cxos": "cxo_executive",
-    "vp": "vice_president",
-    "vps": "vice_president",
-    "svp": "vice_president",
-    "avp": "vice_president",
-    "gm": "general_manager",
-    "md": "managing_director",
-    "pm": "project_manager",
-    "pmo": "project_management",
-    "bfsi": "banking_financial_services",
-    "fintech": "banking_financial_services",
-    "finance": "banking_financial_services",
-    "financial": "banking_financial_services",
-    "banking": "banking_financial_services",
-    "it": "information_technology",
-    "ites": "information_technology",
-    "tech": "information_technology",
-    "technology": "information_technology",
-    "software": "information_technology",
-    "pharma": "healthcare_pharma",
-    "pharmaceuticals": "healthcare_pharma",
-    "healthcare": "healthcare_pharma",
-    "ecommerce": "retail_ecommerce",
-    "retail": "retail_ecommerce",
-    "fmcg": "retail_ecommerce",
-    "consumer": "retail_ecommerce",
-    "telecom": "telecommunications",
-    "infra": "infrastructure_construction",
-    "infrastructure": "infrastructure_construction",
-    "construction": "infrastructure_construction",
-    "consultancy": "consulting",
-    "consultants": "consulting",
-    "consultant": "consulting",
+INDUSTRY_SYNONYMS: Dict[str, Set[str]] = {
+    "bfsi": {"bfsi", "banking", "financial", "finance", "fintech", "insurance"},
+    "it": {"it", "ites", "technology", "software", "tech"},
+    "healthcare": {"healthcare", "pharma", "pharmaceuticals", "medical"},
+    "pharmaceuticals": {"pharma", "pharmaceuticals", "healthcare"},
+    "retail": {"retail", "fmcg", "consumer", "ecommerce", "e-commerce"},
+    "fmcg": {"fmcg", "retail", "consumer"},
+    "e-commerce": {"ecommerce", "e-commerce", "retail", "consumer"},
+    "telecommunications": {"telecom", "telecommunications"},
+    "consulting": {"consulting", "consultancy"},
+    "manufacturing": {"manufacturing", "engineering", "industrial"},
+    "automotive": {"automotive", "manufacturing", "engineering"},
+    "logistics": {"logistics", "supply", "chain", "shipping"},
+    "infrastructure": {"infrastructure", "construction", "engineering"},
+    "energy": {"energy", "manufacturing", "infrastructure"},
 }
 
-DOMAIN_CATEGORIES: Dict[str, Set[str]] = {
-    "AI & Generative AI": {
-        "ai", "artificial", "intelligence", "generative_ai", "agentic", "machine_learning",
-        "large_language_models", "data",
-    },
-    "Digital & Technology Leadership": {
-        "digital", "information_technology", "chief_technology_officer",
-        "chief_digital_ai_officer", "architecture", "cloud", "cybersecurity", "transformation",
-    },
-    "Strategy & Executive Leadership": {
-        "strategy", "strategic", "leadership", "executive", "cxo_executive",
-        "chief_executive_officer", "general", "management", "boardroom", "governance",
-    },
-    "Human Resources & People Leadership": {
-        "human_resources", "chief_human_resources_officer", "people", "talent",
-        "workforce", "culture", "organizational",
-    },
-    "Project, Product & Design Innovation": {
-        "project", "project_management", "product", "design", "thinking", "innovation",
-        "agile", "scrum", "delivery",
-    },
-    "Finance & Operations Leadership": {
-        "banking_financial_services", "chief_financial_officer", "chief_operating_officer",
-        "operations", "supply", "chain", "logistics",
-    },
+FAMILY_LABEL_OVERRIDES: Dict[str, str] = {
+    "FAM_CHRO": "CHRO",
+    "FAM_CFO": "CFO",
+    "FAM_COO": "COO",
+    "FAM_CTO": "CTO",
+    "FAM_IIM_TRICHY_CTO": "CTO (IIM Trichy)",
+    "FAM_CDAIO": "CDAIO",
+    "FAM_CEO": "CEO",
+    "FAM_GSLP": "GSLP",
+    "FAM_GSMP": "GSMP",
+    "FAM_SMP": "SMP",
+    "FAM_EPSL": "Strategy & Leadership (S&L)",
+    "FAM_EPSLIAI": "Strategy, Leadership & Innovation in AI",
+    "FAM_PGDM": "PGDMEx",
+    "FAM_DESIGN_THINKING": "Design Thinking & Innovation",
+    "FAM_EPLAI": "Leadership with AI (EPLAI)",
+    "FAM_Leadership_with_Ai": "Leadership with AI",
+    "FAM_AI_LEADERS": "AI for Leaders",
+    "FAM_AI_FOR_LEADERS": "AI for Leaders",
+    "FAM_EPGAAI": "Generative & Agentic AI for Leaders",
+    "FAM_GENAI_LEADERS": "Generative AI for Leaders",
+    "FAM_DHRL": "Digital HR Leadership",
+    "FAM_SHRL": "Strategic HR Leadership",
+    "FAM_SPM": "Strategic Project Management",
+    "FAM_SPML": "Strategic Project Management & Leadership",
+    "FAM_EPPMT": "Project Management",
 }
 
-# Complementary cross-domain progression affinity matrix (0.0 to 1.0)
-CROSS_DOMAIN_COMPLEMENTARITY: Dict[Tuple[str, str], float] = {
-    ("AI & Generative AI", "Digital & Technology Leadership"): 0.88,
-    ("AI & Generative AI", "Strategy & Executive Leadership"): 0.85,
-    ("AI & Generative AI", "Project, Product & Design Innovation"): 0.80,
-    ("Digital & Technology Leadership", "AI & Generative AI"): 0.88,
-    ("Digital & Technology Leadership", "Strategy & Executive Leadership"): 0.86,
-    ("Digital & Technology Leadership", "Project, Product & Design Innovation"): 0.78,
-    ("Strategy & Executive Leadership", "AI & Generative AI"): 0.84,
-    ("Strategy & Executive Leadership", "Digital & Technology Leadership"): 0.84,
-    ("Strategy & Executive Leadership", "Finance & Operations Leadership"): 0.82,
-    ("Strategy & Executive Leadership", "Project, Product & Design Innovation"): 0.78,
-    ("Human Resources & People Leadership", "Strategy & Executive Leadership"): 0.82,
-    ("Human Resources & People Leadership", "AI & Generative AI"): 0.72,
-    ("Project, Product & Design Innovation", "Strategy & Executive Leadership"): 0.85,
-    ("Project, Product & Design Innovation", "AI & Generative AI"): 0.82,
-    ("Project, Product & Design Innovation", "Digital & Technology Leadership"): 0.80,
-    ("Finance & Operations Leadership", "Strategy & Executive Leadership"): 0.88,
-    ("Finance & Operations Leadership", "AI & Generative AI"): 0.76,
-    ("Finance & Operations Leadership", "Digital & Technology Leadership"): 0.76,
+QUALIFICATION_LABELS: Dict[int, str] = {
+    1: "Diploma",
+    2: "Graduate",
+    3: "Postgraduate",
+    4: "Doctorate",
 }
 
 
-# Old normalize_weights (commented out for comparison):
-# def normalize_weights(custom_weights: Optional[Dict[str, float]] = None) -> Dict[str, float]:
-#     """Load and normalize scoring weights so they always sum to 1.0."""
-#     default_weights = {
-#         "current_program_relevance": 0.40,
-#         "professional_relevance": 0.25,
-#         "experience_qualification_fit": 0.20,
-#         "skill_progression": 0.15,
-#     }
-#     cfg_weights = (RECOMMENDATION_CONFIG or {}).get("weights", {})
-#     merged = dict(default_weights)
-#     for key in default_weights:
-#         if custom_weights and key in custom_weights:
-#             merged[key] = float(custom_weights[key])
-#         elif key in cfg_weights:
-#             merged[key] = float(cfg_weights[key])
-#
-#     total = sum(merged.values())
-#     if total <= 0:
-#         return default_weights
-#     return {k: v / total for k, v in merged.items()}
+# ==============================================================================
+# TEXT & KEYWORD HELPERS
+# ==============================================================================
 
 
-# 4x4 Career Track Transition Table (0 to 100 scale)
-# Tracks: "Technical", "Domain Specialist", "Business Strategy", "Leadership"
-CAREER_TRACK_TRANSITION_MATRIX: Dict[Tuple[str, str], float] = {
-    # From Technical (e.g. technical to leadership scores high, technical to technical scores low)
-    ("Technical", "Leadership"): 95.0,
-    ("Technical", "Business Strategy"): 88.0,
-    ("Technical", "Domain Specialist"): 70.0,
-    ("Technical", "Technical"): 40.0,
-    # From Domain Specialist
-    ("Domain Specialist", "Leadership"): 92.0,
-    ("Domain Specialist", "Business Strategy"): 85.0,
-    ("Domain Specialist", "Domain Specialist"): 84.0,
-    ("Domain Specialist", "Technical"): 55.0,
-    # From Business Strategy
-    ("Business Strategy", "Leadership"): 94.0,
-    ("Business Strategy", "Business Strategy"): 55.0,
-    ("Business Strategy", "Domain Specialist"): 72.0,
-    ("Business Strategy", "Technical"): 76.0,
-    # From Leadership
-    ("Leadership", "Leadership"): 88.0,
-    ("Leadership", "Business Strategy"): 82.0,
-    ("Leadership", "Domain Specialist"): 68.0,
-    ("Leadership", "Technical"): 55.0,
-}
-
-
-def normalize_career_track(track_val: Any) -> Optional[str]:
-    """Normalize a career_track string into one of the 4 canonical career tracks."""
-    if pd.isna(track_val) or track_val is None:
+def _clean_opt_str(val: Any) -> Optional[str]:
+    if val is None or (not isinstance(val, (list, dict)) and pd.isna(val)):
         return None
-    cleaned = str(track_val).strip().rstrip(";,").strip().lower()
-    if not cleaned:
+    text = str(val).strip()
+    if not text or text.lower() in {"nan", "none", "null", "<na>"}:
         return None
-    if "technical" in cleaned and "leadership" not in cleaned:
-        return "Technical"
-    if "leadership" in cleaned:
-        return "Leadership"
-    if "strategy" in cleaned:
-        return "Business Strategy"
-    if "specialist" in cleaned or "domain" in cleaned:
-        return "Domain Specialist"
-    return None
+    return text
 
 
-def normalize_weights(
-    custom_weights: Optional[Dict[str, float]] = None,
-    has_goal_text: bool = True,
-) -> Dict[str, float]:
-    """Load and normalize the 5-factor scoring weights so they always sum to 1.0.
-
-    When `has_goal_text` is False, `goal_alignment` (10 points) is set to 0.0 and its points
-    are redistributed proportionally across the remaining 4 factors.
-    """
-    default_weights = {
-        "level_and_seniority_fit": 0.30,
-        "career_track_transition": 0.20,
-        "skill_novelty": 0.20,
-        "role_and_industry_fit": 0.20,
-        "goal_alignment": 0.10,
-    }
-    cfg_weights = (RECOMMENDATION_CONFIG or {}).get("weights", {})
-    merged = dict(default_weights)
-    for key in default_weights:
-        if custom_weights and key in custom_weights:
-            merged[key] = float(custom_weights[key])
-        elif key in cfg_weights:
-            merged[key] = float(cfg_weights[key])
-
-    if not has_goal_text:
-        merged["goal_alignment"] = 0.0
-
-    total = sum(merged.values())
-    if total <= 0:
-        return default_weights
-    return {k: v / total for k, v in merged.items()}
+def _keyword_matches(text_lower: str, keyword: str) -> bool:
+    """Match a keyword/phrase against lowercased text using alphanumeric boundaries."""
+    kw = keyword.strip().lower()
+    if not kw:
+        return False
+    pattern = r"(?<![a-z0-9])" + re.escape(kw) + r"(?![a-z0-9])"
+    return re.search(pattern, text_lower) is not None
 
 
-def tokenize_text(text: Any) -> Set[str]:
-    """Tokenize free text into canonical normalized keywords."""
-    if pd.isna(text) or text is None:
+def tokenize_for_overlap(text: Any) -> Set[str]:
+    """Tokenize free text into lowercased alphanumeric tokens for overlap scoring."""
+    raw = _clean_opt_str(text)
+    if not raw:
         return set()
-    raw = str(text).lower().replace("e-commerce", "ecommerce").replace("ai/ml", "ai ml")
-    words = re.findall(r"[a-z0-9]+", raw)
+    cleaned = raw.lower().replace("e-commerce", "ecommerce").replace("ai/ml", "ai ml")
+    words = re.findall(r"[a-z0-9]+", cleaned)
+    return {w for w in words if len(w) >= 2 and w not in TOKEN_STOPWORDS}
+
+
+def normalize_skill_tokens(skills_list: List[str]) -> Set[str]:
+    """Flatten normalized skill strings into a set of lowercased tokens."""
     tokens: Set[str] = set()
-    for word in words:
-        if len(word) < 2 or word in STOPWORDS:
-            continue
-        canonical = SYNONYM_MAP.get(word, word)
-        tokens.add(canonical)
+    for skill in skills_list:
+        tokens.update(tokenize_for_overlap(skill))
     return tokens
 
 
-def classify_domain_themes(text: Any) -> Set[str]:
-    """Map domain, title, or description text into high-level domain categories."""
-    tokens = tokenize_text(text)
-    matched: Set[str] = set()
-    for category, keywords in DOMAIN_CATEGORIES.items():
-        if tokens & keywords:
-            matched.add(category)
-    return matched
+def format_family_label(family_id: str) -> str:
+    """Convert a program_family_id like 'FAM_CHRO' into a clean display label like 'CHRO'."""
+    if family_id in FAMILY_LABEL_OVERRIDES:
+        return FAMILY_LABEL_OVERRIDES[family_id]
+    cleaned = re.sub(r"^FAM_", "", str(family_id).strip(), flags=re.IGNORECASE)
+    return cleaned.replace("_", " ").strip() or str(family_id)
 
 
-def infer_program_level_tier(
-    program_level: Any, min_experience: Any = None, program_name: Any = None
-) -> int:
-    """Infer an ordinal programme seniority tier (1 = Foundational/Early, 2 = Mid-Senior, 3 = Senior/CXO)."""
-    level_str = str(program_level or "").lower()
-    name_str = str(program_name or "").lower()
-    min_exp = float(min_experience) if pd.notna(min_experience) else None
+def _normalize_institute_name(institute: Any) -> str:
+    """Normalize minor spelling variants in institute names for clean display."""
+    raw = _clean_opt_str(institute) or "Unknown Institute"
+    fixes = {
+        "IIM Vishakpatnam": "IIM Visakhapatnam",
+        "IIM-TRICHY": "IIM Trichy",
+    }
+    return fixes.get(raw, raw)
 
-    cxo_markers = ["chro", "cto", "cdaio", "ceo", "cfo", "coo", "cxo", "global senior"]
-    if any(m in name_str for m in cxo_markers):
-        return 3
-    if "senior level" in level_str or "senior executive" in level_str or "senior / executive" in level_str:
-        return 3
-    if min_exp is not None and min_exp >= 8:
-        return 3
-    if "early" in level_str or (min_exp is not None and min_exp <= 3) or level_str == "intermediate":
-        return 1
-    return 2
+
+# ==============================================================================
+# DERIVED STUDENT FIELDS (CONFIG-DRIVEN)
+# ==============================================================================
+
+
+def derive_student_function(
+    designation: Optional[str],
+    designation_cfg: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Map student designation keywords to a canonical function using fixed priority order."""
+    cfg = designation_cfg or load_all_configs()["designation_map"]
+    text = _clean_opt_str(designation)
+    if not text:
+        return "unknown"
+
+    text_lower = text.lower()
+    priority: List[str] = cfg.get("function_priority", [])
+    kw_map: Dict[str, List[str]] = cfg.get("function_keywords", {})
+
+    for func_name in priority:
+        keywords = kw_map.get(func_name, [])
+        for kw in keywords:
+            if _keyword_matches(text_lower, str(kw)):
+                return func_name
+    return "unknown"
+
+
+def derive_student_seniority_details(
+    designation: Optional[str],
+    experience_years: Optional[float],
+    designation_cfg: Optional[Dict[str, Any]] = None,
+) -> Tuple[int, Optional[int], Optional[int], str]:
+    """Derive seniority_level (1-5) from designation keywords, capped by experience_years,
+    and promoted to configured floor (default 3) with seniority_confidence='low' when
+    experience_years >= 10 and designation-derived level <= 2.
+
+    Returns (final_seniority_level, title_seniority_level, experience_cap, seniority_confidence).
+    """
+    cfg = designation_cfg or load_all_configs()["designation_map"]
+    sen_rules = cfg.get("seniority_rules", {})
+    explicit_phrases: List[Dict[str, Any]] = sen_rules.get("explicit_phrases", [])
+    level_keywords: Dict[str, List[str]] = sen_rules.get("level_keywords", {})
+    exp_caps: List[Dict[str, Any]] = cfg.get("experience_caps", [])
+    exp_floor_cfg: Dict[str, Any] = cfg.get("seniority_experience_floor", {})
+
+    title_level: Optional[int] = None
+    text = _clean_opt_str(designation)
+    if text:
+        text_lower = text.lower()
+        # 1. Check explicit compound phrases first (longest phrase first to avoid partial shadowing)
+        sorted_phrases = sorted(
+            explicit_phrases, key=lambda x: len(str(x.get("phrase", ""))), reverse=True
+        )
+        matched_explicit_levels: List[int] = []
+        masked_text = text_lower
+        for item in sorted_phrases:
+            phrase = str(item.get("phrase", "")).strip().lower()
+            if phrase and _keyword_matches(masked_text, phrase):
+                matched_explicit_levels.append(int(item["level"]))
+                pattern = r"(?<![a-z0-9])" + re.escape(phrase) + r"(?![a-z0-9])"
+                masked_text = re.sub(pattern, " ", masked_text)
+
+        # 2. General C-suite pattern ('Chief ... Officer') maps to level 5
+        matched_kw_levels: List[int] = []
+        if re.search(r"(?<![a-z0-9])chief(?![a-z0-9]).*(?<![a-z0-9])officer(?![a-z0-9])", masked_text):
+            matched_kw_levels.append(5)
+
+        # 3. Check individual level keywords on remaining unmasked text (5 down to 1)
+        for lvl in (5, 4, 3, 2, 1):
+            for kw in level_keywords.get(str(lvl), []):
+                if _keyword_matches(masked_text, str(kw)):
+                    matched_kw_levels.append(lvl)
+                    break
+
+        all_matched = matched_explicit_levels + matched_kw_levels
+        if all_matched:
+            title_level = max(all_matched)
+
+    # Experience cap
+    exp_cap: Optional[int] = None
+    if experience_years is not None:
+        sorted_caps = sorted(exp_caps, key=lambda c: float(c["max_experience_exclusive"]))
+        for cap_rule in sorted_caps:
+            if experience_years < float(cap_rule["max_experience_exclusive"]):
+                exp_cap = int(cap_rule["max_seniority_level"])
+                break
+
+    seniority_confidence = "high"
+    if title_level is None:
+        seniority_confidence = "low"
+        if experience_years is not None:
+            if experience_years < 4.0:
+                base_level = 1
+            elif experience_years < 8.0:
+                base_level = 2
+            elif experience_years < 12.0:
+                base_level = 3
+            else:
+                base_level = 4
+        else:
+            base_level = 2
+    else:
+        base_level = title_level
+
+    final_level = min(base_level, exp_cap) if exp_cap is not None else base_level
+
+    # Experience floor promotion: e.g. experience_years >= 10 and title_level <= 2 -> seniority_level = 3, confidence = low
+    if exp_floor_cfg and experience_years is not None and title_level is not None:
+        min_exp_promote = float(exp_floor_cfg.get("min_experience_years", 10.0))
+        max_title_promote = int(exp_floor_cfg.get("max_title_level", 2))
+        promoted_level = int(exp_floor_cfg.get("promoted_seniority_level", 3))
+        if experience_years >= min_exp_promote and title_level <= max_title_promote:
+            final_level = max(final_level, promoted_level)
+            seniority_confidence = "low"
+
+    final_level = max(1, min(5, int(final_level)))
+    return final_level, title_level, exp_cap, seniority_confidence
+
+
+def derive_student_seniority(
+    designation: Optional[str],
+    experience_years: Optional[float],
+    designation_cfg: Optional[Dict[str, Any]] = None,
+) -> Tuple[int, Optional[int], Optional[int]]:
+    """Derive seniority_level (1-5) from designation keywords and experience rules.
+
+    Returns (final_seniority_level, title_seniority_level, experience_cap).
+    """
+    final_level, title_level, exp_cap, _ = derive_student_seniority_details(
+        designation, experience_years, designation_cfg
+    )
+    return final_level, title_level, exp_cap
+
+
+def parse_qualification_ordinal(
+    text: Any,
+    designation_cfg: Optional[Dict[str, Any]] = None,
+    mode: str = "max",
+) -> Optional[int]:
+    """Parse qualification text into ordinal (1 Diploma, 2 Graduate, 3 Postgraduate, 4 Doctorate).
+
+    mode='max': highest qualification achieved (for student profile).
+    mode='min': lowest acceptable qualification (for program qualification_level_min,
+                e.g. 'Graduate or Postgraduate' -> 2).
+    Returns None if blank or unparseable.
+    """
+    raw = _clean_opt_str(text)
+    if not raw:
+        return None
+    cfg = designation_cfg or load_all_configs()["designation_map"]
+    qual_map: Dict[str, List[str]] = cfg.get("qualification_ordinals", {})
+
+    work_text = raw.lower()
+    matched_ordinals: List[int] = []
+
+    # Check highest ordinal first and mask multi-word PG phrases so 'post graduate' doesn't match 'graduate'
+    for ordinal in (4, 3, 2, 1):
+        keywords = qual_map.get(str(ordinal), [])
+        # Sort longest keywords first so 'post graduate' matches before 'graduate'
+        for kw in sorted(keywords, key=lambda s: len(str(s)), reverse=True):
+            kw_str = str(kw).strip().lower()
+            if _keyword_matches(work_text, kw_str):
+                matched_ordinals.append(ordinal)
+                if ordinal == 3 and ("post" in kw_str or "pg" in kw_str):
+                    pattern = r"(?<![a-z0-9])" + re.escape(kw_str) + r"(?![a-z0-9])"
+                    work_text = re.sub(pattern, " ", work_text)
+                break
+
+    if not matched_ordinals:
+        return None
+    return min(matched_ordinals) if mode == "min" else max(matched_ordinals)
+
+
+def _lookup_program_in_catalog(
+    programs_df: pd.DataFrame,
+    program_code: Optional[str] = None,
+    program_name: Optional[str] = None,
+) -> Optional[pd.Series]:
+    """Find a program row in programs_df by code first, falling back to exact/normalized name."""
+    if programs_df.empty:
+        return None
+
+    clean_code = standardize_program_code(program_code)
+    if clean_code and "program_code" in programs_df.columns:
+        matched = programs_df[
+            programs_df["program_code"].apply(standardize_program_code) == clean_code
+        ]
+        if not matched.empty:
+            return matched.iloc[0]
+
+    clean_name = _clean_opt_str(program_name)
+    if clean_name and "program_name" in programs_df.columns:
+        target_lower = clean_name.lower()
+        matched = programs_df[
+            programs_df["program_name"].fillna("").astype(str).str.strip().str.lower() == target_lower
+        ]
+        if not matched.empty:
+            return matched.iloc[0]
+
+    return None
 
 
 def extract_student_profile(
-    student_record: pd.Series, programs_df: pd.DataFrame
+    student_record: Any,
+    programs_df: pd.DataFrame,
+    configs: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Step 1: Extract structured student profile and look up current programme from programs.csv."""
-    student_id = str(student_record.get("student_id", "")).strip() or "Unknown"
-    current_code = standardize_program_code(student_record.get("current_program_code"))
+    """Extract raw and derived student fields using versioned YAML configs."""
+    cfgs = configs or load_all_configs()
+    desig_cfg = cfgs["designation_map"]
+    weights_cfg = cfgs["weights"]
+    in_progress_completed_pct = float(
+        weights_cfg.get("scoring", {}).get("in_progress_completed_pct", 80.0)
+    )
 
-    current_program: Optional[pd.Series] = None
-    if current_code and not programs_df.empty and "program_code" in programs_df.columns:
-        matched = programs_df[
-            programs_df["program_code"].apply(standardize_program_code) == current_code
-        ]
-        if not matched.empty:
-            current_program = matched.iloc[0]
+    rec_dict = student_record.to_dict() if isinstance(student_record, pd.Series) else dict(student_record)
 
-    exp_val = student_record.get("experience_years")
+    raw_student_id = _clean_opt_str(rec_dict.get("student_id"))
+    raw_email = _clean_opt_str(rec_dict.get("email"))
+    student_id = safe_student_identifier(raw_student_id, raw_email)
+
+    designation = _clean_opt_str(rec_dict.get("designation"))
+    current_industry = _clean_opt_str(rec_dict.get("current_industry"))
+    previous_industry = _clean_opt_str(rec_dict.get("previous_industry"))
+    qualification = _clean_opt_str(rec_dict.get("qualification"))
+    degree_name = _clean_opt_str(rec_dict.get("degree_name"))
+    working_status = _clean_opt_str(rec_dict.get("working_status"))
+    goal_text = _clean_opt_str(rec_dict.get("goal_text"))
+
+    exp_val = rec_dict.get("experience_years")
     experience_years: Optional[float] = None
-    if pd.notna(exp_val):
+    if exp_val is not None and not pd.isna(exp_val):
         try:
             experience_years = float(exp_val)
         except (ValueError, TypeError):
             experience_years = None
 
-    def _clean_opt(val: Any) -> Optional[str]:
-        if pd.isna(val) or val is None:
-            return None
-        s = str(val).strip()
-        return s if s and s.lower() not in {"nan", "none", "null", "<na>"} else None
+    # Gather all program history entries (supports single current program or a list of program histories)
+    program_entries: List[Dict[str, Any]] = []
+    history_list = rec_dict.get("program_history")
+    if isinstance(history_list, list) and history_list:
+        for item in history_list:
+            if isinstance(item, dict):
+                st, pct = parse_enrollment_status_and_pct(
+                    item.get("enrollment_status") or item.get("status"),
+                    item.get("completion_percentage") or item.get("completion_pct"),
+                )
+                program_entries.append(
+                    {
+                        "program_code": standardize_program_code(item.get("program_code")),
+                        "program_name": _clean_opt_str(item.get("program_name")),
+                        "enrollment_status": st,
+                        "completion_percentage": pct,
+                    }
+                )
+    else:
+        curr_code = standardize_program_code(
+            rec_dict.get("current_program_code") or rec_dict.get("program_code")
+        )
+        curr_name = _clean_opt_str(
+            rec_dict.get("current_program_name") or rec_dict.get("program_name")
+        )
+        st, pct = parse_enrollment_status_and_pct(
+            rec_dict.get("enrollment_status") or rec_dict.get("enrolment_status"),
+            rec_dict.get("completion_percentage") or rec_dict.get("completion_pct"),
+        )
+        if curr_code or curr_name:
+            program_entries.append(
+                {
+                    "program_code": curr_code,
+                    "program_name": curr_name,
+                    "enrollment_status": st,
+                    "completion_percentage": pct,
+                }
+            )
 
-    qualification = _clean_opt(student_record.get("qualification"))
-    degree_name = _clean_opt(student_record.get("degree_name"))
-    designation = _clean_opt(student_record.get("designation"))
-    working_status = _clean_opt(student_record.get("working_status"))
-    current_industry = _clean_opt(student_record.get("current_industry"))
-    previous_industry = _clean_opt(student_record.get("previous_industry"))
-    goal_text = _clean_opt(student_record.get("goal_text"))
+    enrolled_program_codes: Set[str] = set()
+    enrolled_family_ids: Set[str] = set()
+    completed_programs: List[pd.Series] = []
+    current_program: Optional[pd.Series] = None
+    primary_program_code: Optional[str] = None
+    primary_status: Optional[str] = None
+    primary_pct: Optional[float] = None
 
-    # Track data completeness coverage across key profile dimensions
+    for idx, entry in enumerate(program_entries):
+        prog_row = _lookup_program_in_catalog(
+            programs_df,
+            program_code=entry["program_code"],
+            program_name=entry["program_name"],
+        )
+        resolved_code = (
+            standardize_program_code(prog_row.get("program_code"))
+            if prog_row is not None
+            else entry["program_code"]
+        )
+        if idx == 0:
+            current_program = prog_row
+            primary_program_code = resolved_code
+            primary_status = entry["enrollment_status"]
+            primary_pct = entry["completion_percentage"]
+
+        if resolved_code:
+            enrolled_program_codes.add(resolved_code)
+        if prog_row is not None:
+            fam_id = _clean_opt_str(prog_row.get("program_family_id"))
+            if fam_id:
+                enrolled_family_ids.add(fam_id)
+                enrolled_family_ids.add(
+                    re.sub(r"^FAM_(?:IIM|IIT|XLRI|SPJAIN)_[A-Z]+_", "FAM_", fam_id)
+                )
+
+        # Treat completed OR in_progress >= 80% as completed
+        st = entry["enrollment_status"]
+        pct = entry["completion_percentage"]
+        is_effectively_completed = (st == "completed") or (
+            st == "in_progress" and pct is not None and pct >= in_progress_completed_pct
+        )
+        if is_effectively_completed and prog_row is not None:
+            completed_programs.append(prog_row)
+
+    # Derived fields from completed (or >=80% in_progress) programs
+    highest_completed_level: Optional[int] = None
+    known_domains: Set[str] = set()
+    known_tracks: Set[str] = set()
+    known_skills: List[str] = []
+    seen_skills: Set[str] = set()
+
+    for prog in completed_programs:
+        lvl = prog.get("level_rank")
+        if pd.notna(lvl):
+            lvl_int = int(float(lvl))
+            highest_completed_level = (
+                lvl_int
+                if highest_completed_level is None
+                else max(highest_completed_level, lvl_int)
+            )
+        dom = _clean_opt_str(prog.get("domain"))
+        if dom:
+            known_domains.add(dom.lower())
+        trk = _clean_opt_str(prog.get("career_track"))
+        if trk:
+            known_tracks.add(trk.lower())
+        for sk in parse_normalized_skills(prog.get("skills_covered")):
+            if sk not in seen_skills:
+                seen_skills.add(sk)
+                known_skills.append(sk)
+
+    known_skill_tokens = normalize_skill_tokens(known_skills)
+
+    # Derived function, seniority_level (with confidence), and qualification ordinal
+    student_function = derive_student_function(designation, desig_cfg)
+    seniority_level, title_seniority_level, exp_cap, seniority_confidence = derive_student_seniority_details(
+        designation, experience_years, desig_cfg
+    )
+
+    qual_text_combined = " ".join(x for x in (qualification, degree_name) if x)
+    qualification_ordinal = parse_qualification_ordinal(
+        qual_text_combined, desig_cfg, mode="max"
+    )
+
+    # Coverage and active signal counts
     key_signals = [
         current_program is not None,
-        qualification is not None or degree_name is not None,
+        qualification_ordinal is not None,
         experience_years is not None,
         designation is not None,
-        current_industry is not None or previous_industry is not None,
+        current_industry is not None,
     ]
-    coverage_ratio = sum(1 for flag in key_signals if flag) / len(key_signals)
+    coverage_ratio = round(sum(1 for flag in key_signals if flag) / len(key_signals), 2)
 
-    # Count active recommendation signals for the 5-factor model (4 core signals + 1 optional goal_text signal)
-    factor_signals = [
-        current_program is not None or experience_years is not None,  # Signal 1: Level step & seniority
-        current_program is not None,                                  # Signal 2: Career track transition
-        current_program is not None or degree_name is not None,       # Signal 3: Skill novelty
-        designation is not None or current_industry is not None or previous_industry is not None,  # Signal 4: Role & industry fit
+    has_goal_text = bool(goal_text and tokenize_for_overlap(goal_text))
+    # 4 core factors (function_fit, complement_and_novelty, seniority_and_experience, level_step)
+    core_signal_flags = [
+        student_function != "unknown",
+        bool(known_tracks or known_skills),
+        experience_years is not None or title_seniority_level is not None,
+        highest_completed_level is not None,
     ]
-    active_signals_count = sum(1 for flag in factor_signals if flag)
-    if goal_text is not None:
+    active_signals_count = sum(1 for flag in core_signal_flags if flag)
+    if has_goal_text:
         active_signals_count += 1
     active_signals_count = max(1, active_signals_count)
 
@@ -346,57 +542,288 @@ def extract_student_profile(
         missing_fields.append("current_program_in_catalog")
     if qualification is None:
         missing_fields.append("qualification")
-    if degree_name is None:
-        missing_fields.append("degree_name")
     if experience_years is None:
         missing_fields.append("experience_years")
     if designation is None:
         missing_fields.append("designation")
     if current_industry is None:
         missing_fields.append("current_industry")
-    if previous_industry is None:
-        missing_fields.append("previous_industry")
+
+    derived_fields_summary = {
+        "function": student_function,
+        "seniority_level": seniority_level,
+        "seniority_confidence": seniority_confidence,
+        "title_seniority_level": title_seniority_level,
+        "experience_seniority_cap": exp_cap,
+        "highest_completed_level": highest_completed_level,
+        "qualification_ordinal": qualification_ordinal,
+        "known_domains": sorted(known_domains),
+        "known_tracks": sorted(known_tracks),
+        "known_skills_count": len(known_skills),
+        "enrolled_program_codes": sorted(enrolled_program_codes),
+        "enrolled_family_ids": sorted(enrolled_family_ids),
+    }
 
     return {
         "student_id": student_id,
-        "current_program_code": current_code,
+        "current_program_code": primary_program_code,
         "current_program": current_program,
-        "qualification": qualification,
-        "degree_name": degree_name,
-        "experience_years": experience_years,
+        "enrollment_status": primary_status,
+        "completion_percentage": primary_pct,
         "designation": designation,
-        "working_status": working_status,
+        "experience_years": experience_years,
         "current_industry": current_industry,
         "previous_industry": previous_industry,
+        "qualification": qualification,
+        "degree_name": degree_name,
+        "working_status": working_status,
         "goal_text": goal_text,
-        "has_goal_text": goal_text is not None,
+        "has_goal_text": has_goal_text,
+        # Derived fields
+        "function": student_function,
+        "seniority_level": seniority_level,
+        "seniority_confidence": seniority_confidence,
+        "title_seniority_level": title_seniority_level,
+        "experience_seniority_cap": exp_cap,
+        "highest_completed_level": highest_completed_level,
+        "qualification_ordinal": qualification_ordinal,
+        "known_domains": known_domains,
+        "known_tracks": known_tracks,
+        "known_skills": known_skills,
+        "known_skill_tokens": known_skill_tokens,
+        "enrolled_program_codes": enrolled_program_codes,
+        "enrolled_family_ids": enrolled_family_ids,
+        "derived_fields": derived_fields_summary,
+        # Metadata
         "active_signals_count": active_signals_count,
         "signals_summary": f"based on {active_signals_count} signals",
-        "coverage_ratio": round(coverage_ratio, 2),
+        "coverage_ratio": coverage_ratio,
         "missing_fields": missing_fields,
     }
 
 
+# ==============================================================================
+# ELIGIBILITY GATES (RUN FIRST; REMOVE INELIGIBLE PROGRAMS)
+# ==============================================================================
+
+
+def evaluate_program_eligibility(
+    student_profile: Dict[str, Any],
+    candidate_row: pd.Series,
+    configs: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Tuple[bool, List[Dict[str, Any]], List[str]]:
+    """Evaluate all 5 hard eligibility gates for a single candidate program.
+
+    Returns (is_eligible, gate_failures, data_quality_warnings).
+    """
+    cfgs = configs or load_all_configs()
+    weights_cfg = cfgs["weights"]
+    desig_cfg = cfgs["designation_map"]
+    floor_cfg = weights_cfg.get("experience_floor", {})
+
+    gate_failures: List[Dict[str, Any]] = []
+    dq_warnings: List[str] = []
+
+    cand_code = standardize_program_code(candidate_row.get("program_code")) or ""
+    cand_family = _clean_opt_str(candidate_row.get("program_family_id")) or ""
+    cand_fn = (_clean_opt_str(candidate_row.get("target_function")) or "").lower()
+    cand_level = int(float(candidate_row["level_rank"])) if pd.notna(candidate_row.get("level_rank")) else None
+    cand_min_sen = (
+        int(float(candidate_row["min_seniority_level"]))
+        if pd.notna(candidate_row.get("min_seniority_level"))
+        else None
+    )
+    cand_max_sen = (
+        int(float(candidate_row["max_seniority_level"]))
+        if pd.notna(candidate_row.get("max_seniority_level"))
+        else None
+    )
+    cand_min_exp = (
+        float(candidate_row["minimum_experience_years"])
+        if pd.notna(candidate_row.get("minimum_experience_years"))
+        else None
+    )
+    cand_qual_raw = _clean_opt_str(candidate_row.get("qualification_level_min"))
+
+    # Gate 1: Completed or enrolled program, same program_family_id, or same-content repeat
+    cand_fam_canonical = re.sub(r"^FAM_(?:IIM|IIT|XLRI|SPJAIN)_[A-Z]+_", "FAM_", cand_family)
+    if cand_code and cand_code in student_profile.get("enrolled_program_codes", set()):
+        gate_failures.append(
+            {
+                "gate": "completed_or_enrolled_program",
+                "reason": f"Student already completed or is enrolled in {cand_code}.",
+            }
+        )
+    elif cand_family and (
+        cand_family in student_profile.get("enrolled_family_ids", set())
+        or cand_fam_canonical in student_profile.get("enrolled_family_ids", set())
+    ):
+        gate_failures.append(
+            {
+                "gate": "same_program_family",
+                "reason": f"Program family {cand_family} already completed or enrolled.",
+            }
+        )
+    else:
+        cand_track_low = (_clean_opt_str(candidate_row.get("career_track")) or "").lower()
+        cand_dom_low = (_clean_opt_str(candidate_row.get("domain")) or "").lower()
+        highest_lvl_check = student_profile.get("highest_completed_level")
+        if (
+            cand_track_low in {"technical", "domain_specialist"}
+            and cand_track_low in student_profile.get("known_tracks", set())
+            and cand_dom_low in student_profile.get("known_domains", set())
+            and highest_lvl_check is not None
+            and cand_level is not None
+            and cand_level <= highest_lvl_check
+        ):
+            gate_failures.append(
+                {
+                    "gate": "same_content_repeat",
+                    "reason": (
+                        f"Same-content repeat blocked: student already completed a {cand_track_low} "
+                        f"program in domain '{cand_dom_low}' at level {highest_lvl_check}."
+                    ),
+                }
+            )
+
+    # Gate 2: Downgrade gate, same function only.
+    # Block only when program level_rank is more than downgrade_tolerance below highest_completed_level
+    # (default downgrade_tolerance=1 -> block when 2 or more levels below highest_completed_level).
+    student_fn = student_profile.get("function", "unknown")
+    highest_lvl = student_profile.get("highest_completed_level")
+    downgrade_tolerance = int(weights_cfg.get("gates", {}).get("downgrade_tolerance", 1))
+    if (
+        highest_lvl is not None
+        and cand_level is not None
+        and student_fn != "unknown"
+        and cand_fn == student_fn
+        and (highest_lvl - cand_level) > downgrade_tolerance
+    ):
+        gate_failures.append(
+            {
+                "gate": "same_function_downgrade",
+                "reason": (
+                    f"Same-function downgrade blocked: {cand_code} is level {cand_level} "
+                    f"in {cand_fn}, more than {downgrade_tolerance} level(s) below student "
+                    f"highest completed level {highest_lvl}."
+                ),
+            }
+        )
+
+    # Gate 3: Seniority band [min_seniority_level, max_seniority_level]
+    student_sen = student_profile.get("seniority_level")
+    if student_sen is not None:
+        if cand_min_sen is not None and student_sen < cand_min_sen:
+            gate_failures.append(
+                {
+                    "gate": "seniority_below_min",
+                    "reason": (
+                        f"Student seniority ({student_sen}) is below program "
+                        f"min_seniority_level ({cand_min_sen})."
+                    ),
+                }
+            )
+        if cand_max_sen is not None and student_sen > cand_max_sen:
+            gate_failures.append(
+                {
+                    "gate": "seniority_above_max",
+                    "reason": (
+                        f"Student seniority ({student_sen}) exceeds program "
+                        f"max_seniority_level ({cand_max_sen})."
+                    ),
+                }
+            )
+
+    # Gate 4: Experience floor (<5 years: no executive programs) and minimum_experience_years
+    exp_years = student_profile.get("experience_years")
+    min_exec_years = float(floor_cfg.get("min_years_for_executive", 5.0))
+    exec_min_lvl = int(floor_cfg.get("executive_min_level_rank", 3))
+    exec_min_sen = int(floor_cfg.get("executive_min_seniority_level", 3))
+
+    if exp_years is None:
+        dq_warnings.append(
+            f"Student '{student_profile['student_id']}' has blank experience_years; experience gate skipped for {cand_code}."
+        )
+    else:
+        if cand_min_exp is None:
+            dq_warnings.append(
+                f"Program '{cand_code}' has blank minimum_experience_years; minimum experience check skipped."
+            )
+        elif exp_years < cand_min_exp:
+            gate_failures.append(
+                {
+                    "gate": "below_minimum_experience",
+                    "reason": (
+                        f"Student experience ({exp_years:g} yrs) is below program "
+                        f"minimum_experience_years ({cand_min_exp:g} yrs)."
+                    ),
+                }
+            )
+
+        is_executive_program = (
+            (cand_level is not None and cand_level >= exec_min_lvl)
+            or (cand_min_sen is not None and cand_min_sen >= exec_min_sen)
+        )
+        if exp_years < min_exec_years and is_executive_program:
+            gate_failures.append(
+                {
+                    "gate": "experience_floor_executive",
+                    "reason": (
+                        f"Experience floor: student has {exp_years:g} yrs (< {min_exec_years:g} yrs) "
+                        f"and is ineligible for executive program {cand_code} (level {cand_level})."
+                    ),
+                }
+            )
+
+    # Gate 5: Qualification ordinal vs qualification_level_min
+    if not cand_qual_raw:
+        dq_warnings.append(
+            f"Program '{cand_code}' has blank qualification_level_min; qualification gate skipped."
+        )
+    else:
+        req_qual_ord = parse_qualification_ordinal(cand_qual_raw, desig_cfg, mode="min")
+        if req_qual_ord is None:
+            dq_warnings.append(
+                f"Program '{cand_code}' has unparseable qualification_level_min ({cand_qual_raw!r}); qualification gate skipped."
+            )
+        else:
+            student_qual_ord = student_profile.get("qualification_ordinal")
+            if student_qual_ord is None:
+                dq_warnings.append(
+                    f"Student '{student_profile['student_id']}' has blank/unparseable qualification; qualification gate skipped for {cand_code}."
+                )
+            elif student_qual_ord < req_qual_ord:
+                gate_failures.append(
+                    {
+                        "gate": "below_qualification_min",
+                        "reason": (
+                            f"Student qualification ({QUALIFICATION_LABELS.get(student_qual_ord, student_qual_ord)}) "
+                            f"is below program requirement ({QUALIFICATION_LABELS.get(req_qual_ord, req_qual_ord)})."
+                        ),
+                    }
+                )
+
+    return len(gate_failures) == 0, gate_failures, dq_warnings
+
+
 def filter_candidate_programs(
     programs_df: pd.DataFrame,
-    current_program_code: Optional[str],
+    current_program_code: Optional[str] = None,
     preferred_domain: Optional[str] = None,
+    student_profile: Optional[Dict[str, Any]] = None,
+    configs: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> pd.DataFrame:
-    """Step 2: Filter candidate programmes, always excluding the student's current programme
-    and optionally filtering by the user-selected domain.
+    """Filter candidate programmes by optional UI domain and eligibility gates.
+
+    When `student_profile` is provided, applies all 5 hard eligibility gates.
+    When omitted (legacy callers), excludes `current_program_code` and applies optional domain filter.
     """
     if programs_df.empty:
         return programs_df.copy()
 
     df = programs_df.copy()
-    clean_current = standardize_program_code(current_program_code)
-
-    if clean_current and "program_code" in df.columns:
-        df = df[df["program_code"].apply(standardize_program_code) != clean_current]
-
     if preferred_domain and preferred_domain.strip() and preferred_domain.strip() != "All Domains":
-        target_dom = preferred_domain.strip()
-        target_dom_lower = target_dom.lower()
+        target_dom_lower = preferred_domain.strip().lower()
 
         def _matches_domain(row: pd.Series) -> bool:
             raw_dom = str(row.get("domain", "")).strip()
@@ -407,1354 +834,1001 @@ def filter_candidate_programs(
 
         df = df[df.apply(_matches_domain, axis=1)]
 
+    if student_profile is not None:
+        keep_mask = []
+        for _, row in df.iterrows():
+            ok, _, _ = evaluate_program_eligibility(student_profile, row, configs=configs)
+            keep_mask.append(ok)
+        df = df[keep_mask]
+    else:
+        clean_current = standardize_program_code(current_program_code)
+        if clean_current and "program_code" in df.columns:
+            df = df[df["program_code"].apply(standardize_program_code) != clean_current]
+
     return df.reset_index(drop=True)
 
 
-def score_current_program_relevance(
-    student_profile: Dict[str, Any], candidate_row: pd.Series
-) -> Tuple[float, List[str], List[str]]:
-    """Calculate Current Programme Relevance score (0-100) with transparent domain, description,
-    skills, and complementary cross-domain progression logic.
+# ==============================================================================
+# WEIGHTS & 5-FACTOR SCORING (100 POINTS, CONFIG-DRIVEN)
+# ==============================================================================
+
+
+def normalize_weights(
+    custom_weights: Optional[Dict[str, float]] = None,
+    has_goal_text: bool = True,
+    configs: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, float]:
+    """Load scoring weights from config/weights.yaml and return active point weights summing to 100.
+
+    When `has_goal_text` is False, `goal_and_industry` points are redistributed proportionally
+    across the remaining 4 factors so total active points still equal 100.0.
     """
-    reasons: List[str] = []
-    gaps: List[str] = []
-
-    current_prog = student_profile.get("current_program")
-    cand_name = str(candidate_row.get("program_name", candidate_row.get("program_code", ""))).strip()
-    cand_domain = str(candidate_row.get("domain", "")).strip()
-    cand_desc = str(candidate_row.get("program_description", "")).strip()
-    cand_aud = str(candidate_row.get("target_audience", "")).strip()
-    cand_skills = parse_multi_value_field(candidate_row.get("skills_covered"))
-
-    if current_prog is None:
-        # Handle missing current programme in catalogue without awarding 0:
-        # Use available student degree/designation/industry signals to estimate thematic alignment
-        gaps.append(
-            f"Current programme '{student_profile.get('current_program_code') or 'Unknown'}' is not in programs.csv; "
-            "programme-to-programme comparison used fallback profile signals (reduced data coverage)."
-        )
-        fallback_tokens = (
-            tokenize_text(student_profile.get("degree_name"))
-            | tokenize_text(student_profile.get("designation"))
-            | tokenize_text(student_profile.get("current_industry"))
-        )
-        cand_tokens = tokenize_text(cand_domain) | tokenize_text(cand_desc) | tokenize_text(cand_name)
-        if fallback_tokens and cand_tokens:
-            overlap = fallback_tokens & cand_tokens
-            ratio = len(overlap) / max(1, min(len(fallback_tokens), 8))
-            score = min(80.0, 52.0 + ratio * 30.0)
-            if overlap:
-                reasons.append(
-                    f"Aligns with student background keywords ({', '.join(sorted(list(overlap))[:3])}) "
-                    f"in {cand_domain}."
-                )
-            return round(score, 1), reasons, gaps
-        return 55.0, reasons, gaps
-
-    curr_code = str(current_prog.get("program_code", "")).strip()
-    curr_name = str(current_prog.get("program_name", curr_code)).strip()
-    curr_domain = str(current_prog.get("domain", "")).strip()
-    curr_desc = str(current_prog.get("program_description", "")).strip()
-    curr_aud = str(current_prog.get("target_audience", "")).strip()
-    curr_skills = parse_multi_value_field(current_prog.get("skills_covered"))
-
-    # 1. Domain & Complementary Cross-Domain Alignment (0 to 40 pts)
-    curr_themes = classify_domain_themes(f"{curr_domain} {curr_name}")
-    cand_themes = classify_domain_themes(f"{cand_domain} {cand_name}")
-
-    curr_dom_tokens = tokenize_text(curr_domain)
-    cand_dom_tokens = tokenize_text(cand_domain)
-    dom_jaccard = (
-        len(curr_dom_tokens & cand_dom_tokens) / len(curr_dom_tokens | cand_dom_tokens)
-        if (curr_dom_tokens and cand_dom_tokens)
-        else 0.0
+    cfgs = configs or load_all_configs()
+    cfg_weights = cfgs["weights"].get("scoring", {}).get("weights", {})
+    factor_keys = (
+        "function_fit",
+        "complement_and_novelty",
+        "seniority_and_experience",
+        "level_step",
+        "goal_and_industry",
     )
-
-    shared_themes = curr_themes & cand_themes
-    best_cross_affinity = 0.0
-    best_pair: Optional[Tuple[str, str]] = None
-    for ct in curr_themes:
-        for kt in cand_themes:
-            if ct != kt:
-                aff = CROSS_DOMAIN_COMPLEMENTARITY.get((ct, kt), 0.55)
-                if aff > best_cross_affinity:
-                    best_cross_affinity = aff
-                    best_pair = (ct, kt)
-
-    # Check if candidate is nearly an identical twin of the current programme (e.g. EPLAI at another institute)
-    curr_skill_tokens = tokenize_text(" ".join(curr_skills))
-    cand_skill_tokens = tokenize_text(" ".join(cand_skills))
-    skill_jaccard = (
-        len(curr_skill_tokens & cand_skill_tokens) / len(curr_skill_tokens | cand_skill_tokens)
-        if (curr_skill_tokens and cand_skill_tokens)
-        else 0.0
-    )
-
-    if shared_themes and best_cross_affinity >= 0.78 and len(cand_themes - curr_themes) > 0:
-        # Ideal progression: shares core theme AND expands into a complementary theme
-        domain_pts = 38.0
-        new_theme = sorted(list(cand_themes - curr_themes))[0]
-        reasons.append(
-            f"Bridges {curr_code} ({curr_domain}) into {new_theme} ({cand_domain})."
-        )
-    elif shared_themes:
-        if dom_jaccard >= 0.75 and skill_jaccard >= 0.60:
-            # Very similar curriculum in same narrow track -> slightly lower than progressive expansion
-            domain_pts = 27.0
-            gaps.append(
-                f"Substantial thematic overlap with {curr_code}; verify the student seeks deeper specialization in {cand_domain}."
-            )
+    merged: Dict[str, float] = {}
+    for key in factor_keys:
+        if custom_weights and key in custom_weights:
+            merged[key] = float(custom_weights[key])
         else:
-            domain_pts = 34.0 + min(4.0, dom_jaccard * 5.0)
-            reasons.append(
-                f"Strong domain continuity from {curr_code} ({curr_domain}) to {cand_domain}."
-            )
-    elif best_cross_affinity > 0:
-        domain_pts = 36.0 * best_cross_affinity
-        if best_pair and best_cross_affinity >= 0.75:
-            reasons.append(
-                f"Complementary cross-domain progression from {best_pair[0]} ({curr_code}) to {best_pair[1]} ({cand_domain})."
-            )
+            merged[key] = float(cfg_weights.get(key, 0.0))
+
+    if not has_goal_text:
+        merged["goal_and_industry"] = 0.0
+
+    total = sum(merged.values())
+    if total <= 0:
+        return {
+            "function_fit": 30.0,
+            "complement_and_novelty": 25.0,
+            "seniority_and_experience": 20.0,
+            "level_step": 15.0,
+            "goal_and_industry": 10.0,
+        }
+    return {k: (v / total) * 100.0 for k, v in merged.items()}
+
+
+def score_function_fit(
+    student_profile: Dict[str, Any],
+    candidate_row: pd.Series,
+    configs: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Tuple[float, Dict[str, Any]]:
+    """Factor 1 (30 pts): Function fit multiplier from config/function_fit.yaml."""
+    cfgs = configs or load_all_configs()
+    fn_cfg = cfgs["function_fit"]
+    matrix = fn_cfg.get("matrix", {})
+
+    student_fn = student_profile.get("function", "unknown")
+    target_fn = (_clean_opt_str(candidate_row.get("target_function")) or "general_mgmt").lower()
+    target_track = (_clean_opt_str(candidate_row.get("career_track")) or "").lower()
+
+    if student_fn == "unknown":
+        mult = float(fn_cfg.get("unknown_student_function", 0.5))
+    elif target_fn == "technology" and target_track == "leadership" and student_fn != "technology":
+        overrides = fn_cfg.get("technology_leadership_non_tech_overrides", {})
+        mult = float(overrides.get(student_fn, fn_cfg.get("default_mismatch", 0.1)))
     else:
-        domain_pts = 20.0
+        row_map = matrix.get(student_fn, {})
+        mult = float(row_map.get(target_fn, fn_cfg.get("default_mismatch", 0.1)))
 
-    # 2. Programme Description & Target Audience Semantic Relevance (0 to 30 pts)
-    curr_body_tokens = tokenize_text(f"{curr_desc} {curr_aud}")
-    cand_body_tokens = tokenize_text(f"{cand_desc} {cand_aud}")
-    if curr_body_tokens and cand_body_tokens:
-        shared_body = curr_body_tokens & cand_body_tokens
-        overlap_coeff = len(shared_body) / max(1, min(len(curr_body_tokens), len(cand_body_tokens)))
-        # Optimal description overlap is 0.25 - 0.65 (shared business/executive context without being identical)
-        if 0.20 <= overlap_coeff <= 0.70:
-            desc_pts = 22.0 + ((overlap_coeff - 0.20) / 0.50) * 8.0
-        elif overlap_coeff > 0.70:
-            desc_pts = 24.0
-        else:
-            desc_pts = max(10.0, overlap_coeff * 90.0)
-    else:
-        desc_pts = 18.0
-
-    # 3. Skills Bridge & Programme Level Progression (0 to 30 pts)
-    curr_tier = infer_program_level_tier(
-        current_prog.get("program_level"),
-        current_prog.get("minimum_experience_years"),
-        curr_name,
-    )
-    cand_tier = infer_program_level_tier(
-        candidate_row.get("program_level"),
-        candidate_row.get("minimum_experience_years"),
-        cand_name,
-    )
-
-    if cand_tier > curr_tier:
-        level_pts = 15.0
-        reasons.append(
-            f"Advances academic level from {current_prog.get('program_level') or 'current tier'} "
-            f"to {candidate_row.get('program_level') or 'executive tier'}."
-        )
-    elif cand_tier == curr_tier:
-        level_pts = 12.5
-    else:
-        level_pts = 7.0
-        gaps.append(
-            f"Candidate programme level ({candidate_row.get('program_level')}) is targeted at an earlier career tier than {curr_code}."
-        )
-
-    if curr_skill_tokens and cand_skill_tokens:
-        if 0.12 <= skill_jaccard <= 0.55:
-            skill_bridge_pts = 15.0
-        elif skill_jaccard > 0.55:
-            skill_bridge_pts = 10.0
-        else:
-            skill_bridge_pts = max(7.0, skill_jaccard * 85.0)
-    else:
-        # Handle missing skills list without zeroing out
-        skill_bridge_pts = 11.5
-
-    total_score = min(100.0, max(0.0, domain_pts + desc_pts + level_pts + skill_bridge_pts))
-    return round(total_score, 1), reasons, gaps
-
-
-def score_professional_relevance(
-    student_profile: Dict[str, Any], candidate_row: pd.Series
-) -> Tuple[float, List[str], List[str]]:
-    """Calculate Professional Relevance score (0-100) by comparing student designation against
-    target_roles and student current/previous industry against target_industries.
-    """
-    reasons: List[str] = []
-    gaps: List[str] = []
-
-    designation = student_profile.get("designation")
-    curr_ind = student_profile.get("current_industry")
-    prev_ind = student_profile.get("previous_industry")
-
-    target_roles_raw = candidate_row.get("target_roles")
-    target_roles_list = parse_multi_value_field(target_roles_raw)
-    target_ind_raw = candidate_row.get("target_industries")
-    target_ind_list = parse_multi_value_field(target_ind_raw)
-    cand_aud_raw = str(candidate_row.get("target_audience", ""))
-
-    # --- A. Role / Designation Matching (0 to 60 pts) ---
-    cand_domain_str = str(candidate_row.get("domain", "")).lower()
-    cand_name_str = str(candidate_row.get("program_name", "")).lower()
-    cand_code_str = str(candidate_row.get("program_code", "")).upper()
-    combined_cand_header = f"{cand_domain_str} {cand_name_str} {cand_code_str.lower()}"
-
-    is_hr_specialist_prog = any(
-        k in combined_cand_header
-        for k in ["human resource", "chro", "digital hr", "strategic hr"]
-    )
-    is_finance_specialist_prog = (
-        "chief financial officer" in combined_cand_header or cand_code_str == "CFO"
-    )
-    is_cto_specialist_prog = (
-        "chief technology officer" in combined_cand_header
-        or "technology leadership (cto" in combined_cand_header
-        or "cto" in cand_code_str
-    )
-    is_coo_specialist_prog = (
-        "chief operating officer" in combined_cand_header
-        or "coo" in cand_code_str
-    )
-
-    if not designation:
-        role_pts = 38.0
-        gaps.append("Student designation is not provided; role match estimated from available profile.")
-    elif not target_roles_list:
-        role_pts = 44.0
-    else:
-        desig_lower = designation.lower()
-        desig_tokens = tokenize_text(designation)
-        student_is_hr = bool(desig_tokens & {"human_resources", "chief_human_resources_officer", "people", "talent", "learning"})
-        student_is_finance = bool(desig_tokens & {"banking_financial_services", "chief_financial_officer", "controller", "fp", "accountant"})
-        student_is_tech = bool(
-            desig_tokens
-            & {
-                "chief_technology_officer", "information_technology", "ai", "generative_ai",
-                "machine_learning", "data", "analytics", "digital", "engineering", "engineer",
-                "architect", "developer", "product",
-            }
-        )
-        student_is_ops = bool(
-            desig_tokens & {"chief_operating_officer", "operations", "supply", "logistics", "manufacturing", "plant"}
-        )
-
-        # Functional CXO mismatch check: e.g. HR Director should not match CTO/COO/CFO via generic 'Director' token
-        functional_mismatch_gap: Optional[str] = None
-        if is_hr_specialist_prog and not student_is_hr:
-            functional_mismatch_gap = f"Programme is tailored for HR/People leadership roles, whereas student is '{designation}'."
-        elif is_finance_specialist_prog and not student_is_finance:
-            functional_mismatch_gap = f"Programme is tailored for Finance/CFO leadership roles, whereas student is '{designation}'."
-        elif is_cto_specialist_prog and (student_is_hr or student_is_finance or not student_is_tech):
-            functional_mismatch_gap = f"Programme is tailored for CTO/Technology engineering leaders, whereas student is '{designation}'."
-        elif is_coo_specialist_prog and (student_is_hr or student_is_finance):
-            functional_mismatch_gap = f"Programme is tailored for COO/Operations leadership roles, whereas student is '{designation}'."
-
-        matched_role_labels: List[str] = []
-        best_role_match = 0.0
-
-        # Generic modifier tokens that should not alone trigger a match with a specialist role (e.g. "HR Director")
-        generic_title_tokens = {"director", "directors", "vice_president", "manager", "managers", "head", "heads", "lead", "leads", "senior", "chief", "officer"}
-
-        if functional_mismatch_gap:
-            best_role_match = 0.38
-            gaps.append(functional_mismatch_gap)
-        else:
-            for role_item in target_roles_list:
-                r_lower = role_item.lower()
-                r_tokens = tokenize_text(role_item)
-                role_is_hr_specific = bool(r_tokens & {"human_resources", "chief_human_resources_officer", "people", "talent", "l&d"})
-
-                if role_is_hr_specific and not student_is_hr:
-                    continue
-
-                if desig_lower in r_lower or r_lower in desig_lower:
-                    best_role_match = max(best_role_match, 1.0)
-                    matched_role_labels.append(role_item)
-                elif desig_tokens and r_tokens and (desig_tokens & r_tokens):
-                    shared = desig_tokens & r_tokens
-                    # Require either a functional token match or that the target role item itself is general
-                    if (shared - generic_title_tokens) or not (r_tokens - generic_title_tokens):
-                        overlap_ratio = len(shared) / min(len(desig_tokens), len(r_tokens))
-                        score_est = min(0.95, 0.72 + overlap_ratio * 0.23)
-                        if score_est > best_role_match:
-                            best_role_match = score_est
-                        matched_role_labels.append(role_item)
-
-            # Seniority / functional family equivalence if no direct keyword hit
-            if best_role_match < 0.75:
-                senior_leaders = {
-                    "chief", "cxo_executive", "chief_technology_officer", "chief_human_resources_officer",
-                    "chief_digital_ai_officer", "chief_executive_officer", "chief_operating_officer",
-                    "chief_financial_officer", "vice_president", "director", "head", "general_manager",
-                    "managing_director", "president", "leader", "partner",
-                }
-                mid_managers = {"manager", "lead", "architect", "principal", "senior", "specialist", "analyst", "consultant"}
-                all_role_tokens = tokenize_text(" ".join(target_roles_list) + " " + cand_aud_raw)
-
-                if (desig_tokens & senior_leaders) and (all_role_tokens & senior_leaders):
-                    best_role_match = max(best_role_match, 0.82)
-                    if not matched_role_labels:
-                        matched_role_labels.append("Senior / Executive Leadership Roles")
-                elif (desig_tokens & mid_managers) and (all_role_tokens & (mid_managers | {"professionals", "career"})):
-                    best_role_match = max(best_role_match, 0.76)
-                    if not matched_role_labels:
-                        matched_role_labels.append("Mid-Career & Managerial Roles")
-
-        if best_role_match >= 0.72:
-            role_pts = 60.0 * best_role_match
-            reasons.append(
-                f"Student's role ({designation}) aligns with target roles ({', '.join(matched_role_labels[:2])})."
-            )
-        else:
-            role_pts = max(22.0, 60.0 * best_role_match)
-            if not any("tailored for" in g for g in gaps):
-                gaps.append(
-                    f"Target roles focus on {', '.join(target_roles_list[:3])}, whereas student's current designation is '{designation}'."
-                )
-
-    # --- B. Industry Relevance (0 to 40 pts) ---
-    if not curr_ind and not prev_ind:
-        ind_pts = 28.0
-        gaps.append("Student's current and previous industry fields are missing (reduced industry data coverage).")
-    else:
-        raw_ind_str = str(target_ind_raw or "").lower()
-        is_cross_industry = (
-            not target_ind_list
-            or "not specified" in raw_ind_str
-            or "cross-industry" in raw_ind_str
-            or "industry-agnostic" in raw_ind_str
-        )
-
-        curr_ind_tokens = tokenize_text(curr_ind)
-        prev_ind_tokens = tokenize_text(prev_ind)
-        target_ind_tokens = tokenize_text(" ".join(target_ind_list) + " " + raw_ind_str)
-
-        if curr_ind_tokens and (curr_ind_tokens & target_ind_tokens):
-            ind_pts = 40.0
-            reasons.append(
-                f"Directly targets the student's current industry ({curr_ind})."
-            )
-        elif prev_ind_tokens and (prev_ind_tokens & target_ind_tokens):
-            ind_pts = 35.0
-            reasons.append(
-                f"Connects with the student's previous industry background ({prev_ind})."
-            )
-        elif is_cross_industry:
-            ind_pts = 34.0
-            ind_label = curr_ind or prev_ind
-            reasons.append(
-                f"Cross-industry executive curriculum applicable to {ind_label}."
-            )
-        else:
-            ind_pts = 22.0
-            gaps.append(
-                f"Programme primarily highlights {', '.join(target_ind_list[:3])}, outside student's industry ({curr_ind or prev_ind})."
-            )
-
-    total_score = min(100.0, max(0.0, role_pts + ind_pts))
-    return round(total_score, 1), reasons, gaps
-
-
-def score_experience_and_qualification_fit(
-    student_profile: Dict[str, Any], candidate_row: pd.Series
-) -> Tuple[float, List[str], List[str]]:
-    """Step 3 & 4: Evaluate Experience and Qualification Fit (0-100).
-
-    - Treats experience range as a suitability factor (does not hard-reject).
-    - Does not automatically reject a student when free-text prerequisites or qualification
-      descriptions (such as >50% marks or SOP) cannot be verified from CSV alone; flags them
-      for counsellor verification.
-    """
-    reasons: List[str] = []
-    gaps: List[str] = []
-
-    exp_years = student_profile.get("experience_years")
-    qualification = student_profile.get("qualification")
-    degree_name = student_profile.get("degree_name")
-
-    min_exp_raw = candidate_row.get("minimum_experience_years")
-    max_exp_raw = candidate_row.get("maximum_experience_years")
-    min_exp = float(min_exp_raw) if pd.notna(min_exp_raw) else None
-    max_exp = float(max_exp_raw) if pd.notna(max_exp_raw) else None
-
-    qual_req_raw = str(
-        candidate_row.get("qualification_requirements")
-        if pd.notna(candidate_row.get("qualification_requirements"))
-        else (candidate_row.get("qualification_level_min") or "")
-    ).strip()
-    prereq_raw = str(candidate_row.get("prerequisites", "") or "").strip()
-    cand_level = str(candidate_row.get("program_level", "") or "").strip()
-
-    # If min_exp is missing from numeric column, check if mentioned in prerequisites text
-    if min_exp is None and prereq_raw:
-        m = re.search(r"(\d+)\s*\+?\s*years?\s+of\s+(?:total\s+)?(?:work\s+|professional\s+)?experience", prereq_raw, re.I)
-        if m:
-            min_exp = float(m.group(1))
-
-    # --- A. Experience Suitability (0 to 65 pts) ---
-    if exp_years is None:
-        exp_pts = 42.0
-        gaps.append(
-            "Counsellor Verification: Student's work experience years are missing; verify experience suitability manually."
-        )
-    elif min_exp is None and max_exp is None:
-        # Infer suitability from programme level
-        tier = infer_program_level_tier(cand_level, None, candidate_row.get("program_name"))
-        if tier == 3 and exp_years >= 10:
-            exp_pts = 60.0
-            reasons.append(
-                f"{exp_years:.0f} years of experience suits this {cand_level or 'senior executive'} programme."
-            )
-        elif tier == 3 and exp_years < 8:
-            exp_pts = 38.0
-            gaps.append(
-                f"Suitability Note: {cand_level or 'Senior executive'} cohort typically has 10+ years of experience (student has {exp_years:.0f} yrs)."
-            )
-        else:
-            exp_pts = 56.0
-    else:
-        eff_min = min_exp if min_exp is not None else 0.0
-        if exp_years < eff_min:
-            deficit = eff_min - exp_years
-            # Proportional suitability penalty rather than hard rejection
-            exp_pts = max(15.0, 55.0 - deficit * 8.5)
-            gaps.append(
-                f"Counsellor Verification (Experience): Programme suggests {eff_min:.0f}+ years of work experience, "
-                f"while student has {exp_years:.0f} year(s)."
-            )
-        elif max_exp is not None and exp_years > max_exp:
-            excess = exp_years - max_exp
-            exp_pts = max(30.0, 58.0 - excess * 4.0)
-            gaps.append(
-                f"Student's {exp_years:.0f} years of experience exceeds the suggested maximum of {max_exp:.0f} years."
-            )
-        else:
-            # Student meets minimum experience. Check how closely the programme's cohort band fits the student's seniority.
-            over_min = exp_years - eff_min
-            if over_min <= 7.0:
-                exp_pts = 65.0
-                reasons.append(
-                    f"Student's {exp_years:.0f} years of experience fits the {eff_min:.0f}+ years requirement well."
-                )
-            elif over_min <= 12.0:
-                exp_pts = 60.0
-                reasons.append(
-                    f"Meets the {eff_min:.0f}+ years experience requirement ({exp_years:.0f} years total)."
-                )
-            else:
-                # Highly experienced leader considering a low-minimum (e.g. 1+ or 3+ yr) programme
-                exp_pts = 48.0
-                if eff_min <= 3.0:
-                    gaps.append(
-                        f"Programme requires only {eff_min:.0f}+ years of experience; with {exp_years:.0f} years, the student may prefer a more senior cohort."
-                    )
-                else:
-                    reasons.append(
-                        f"Exceeds the {eff_min:.0f}+ years experience requirement ({exp_years:.0f} years total)."
-                    )
-
-    # --- B. Qualification & Prerequisite Verification (0 to 35 pts) ---
-    recognized_grad_quals = {
-        "mba", "pgdm", "m.tech", "mtech", "m.sc", "msc", "mca", "ma", "phd", "ph.d",
-        "b.tech", "btech", "b.e.", "be", "b.com", "bcom", "ca", "bba", "b.sc", "bsc", "llb",
+    return mult, {
+        "student_function": student_fn,
+        "target_function": target_fn,
+        "multiplier": round(mult, 4),
     }
-    qual_clean = (qualification or "").lower().strip()
-    has_graduate_degree = any(q in qual_clean for q in recognized_grad_quals) or bool(degree_name)
 
-    if has_graduate_degree:
-        qual_pts = 35.0
-        deg_display = degree_name or qualification
-        reasons.append(
-            f"Holds recognized qualification ({deg_display}) matching graduate eligibility."
+
+def score_complement_and_novelty(
+    student_profile: Dict[str, Any],
+    candidate_row: pd.Series,
+    configs: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Tuple[float, Dict[str, Any]]:
+    """Factor 2 (25 pts): Career track transition table minus skill-token overlap penalty."""
+    cfgs = configs or load_all_configs()
+    trk_cfg = cfgs["track_transition"]
+    transitions = trk_cfg.get("transitions", {})
+
+    target_track = (_clean_opt_str(candidate_row.get("career_track")) or "").lower()
+    target_domain = (_clean_opt_str(candidate_row.get("domain")) or "").lower()
+
+    known_tracks: Set[str] = student_profile.get("known_tracks", set())
+    known_domains: Set[str] = student_profile.get("known_domains", set())
+    known_skill_tokens: Set[str] = student_profile.get("known_skill_tokens", set())
+
+    # Determine primary current track for lookup and template output
+    curr_prog = student_profile.get("current_program")
+    primary_curr_track: Optional[str] = None
+    if curr_prog is not None:
+        primary_curr_track = (_clean_opt_str(curr_prog.get("career_track")) or "").lower() or None
+    if primary_curr_track is None and known_tracks:
+        primary_curr_track = sorted(known_tracks)[0]
+
+    same_track_and_domain = bool(
+        target_track and target_domain and (target_track in known_tracks) and (target_domain in known_domains)
+    )
+
+    if same_track_and_domain:
+        base_transition = float(trk_cfg.get("same_track_and_same_domain_score", 0.0))
+    elif primary_curr_track and primary_curr_track in transitions:
+        base_transition = float(
+            transitions[primary_curr_track].get(
+                target_track, trk_cfg.get("unknown_current_track_score", 0.55)
+            )
         )
     else:
-        qual_pts = 22.0
-        gaps.append(
-            "Counsellor Verification (Qualification): Student qualification/degree details are incomplete; verify graduate degree eligibility."
-        )
+        base_transition = float(trk_cfg.get("unknown_current_track_score", 0.55))
 
-    # Flag un-verifiable free-text conditions in qualification_requirements / prerequisites for counsellor review
-    combined_req_text = f"{qual_req_raw} ; {prereq_raw}".lower()
-    verification_flags: List[str] = []
-    if "50%" in combined_req_text or "45%" in combined_req_text:
-        verification_flags.append("minimum 50% aggregate marks in graduation")
-    if "sop" in combined_req_text:
-        verification_flags.append("Statement of Purpose (SOP) & profile screening")
-    if "mast" in combined_req_text or "personal interview" in combined_req_text:
-        verification_flags.append("admission test (MAST) & personal interview")
+    # Skill novelty & overlap penalty
+    cand_skills = parse_normalized_skills(candidate_row.get("skills_covered"))
+    cand_skill_tokens = normalize_skill_tokens(cand_skills)
 
-    if verification_flags:
-        gaps.append(
-            f"Counsellor Verification (Prerequisites): Confirm {', '.join(verification_flags)}."
-        )
-
-    total_score = min(100.0, max(0.0, exp_pts + qual_pts))
-    return round(total_score, 1), reasons, gaps
-
-
-def score_skill_progression(
-    student_profile: Dict[str, Any], candidate_row: pd.Series
-) -> Tuple[float, List[str], List[str]]:
-    """Calculate Skill Progression score (0-100) by evaluating how the candidate programme
-    builds on the student's existing learning background and introduces high-value new skills.
-    """
-    reasons: List[str] = []
-    gaps: List[str] = []
-
-    current_prog = student_profile.get("current_program")
-    cand_skills_list = parse_multi_value_field(candidate_row.get("skills_covered"))
-
-    if not cand_skills_list:
-        gaps.append("Candidate programme has no structured skills_covered list in catalogue (estimated from description).")
-        cand_desc_tokens = tokenize_text(candidate_row.get("program_description"))
-        if cand_desc_tokens:
-            return 65.0, reasons, gaps
-        return 55.0, reasons, gaps
-
-    # Build student's existing skill/knowledge baseline from current programme + degree + role
-    curr_skills_list: List[str] = []
-    if current_prog is not None:
-        curr_skills_list = parse_multi_value_field(current_prog.get("skills_covered"))
-
-    curr_skill_tokens = tokenize_text(" ".join(curr_skills_list))
-    degree_role_tokens = (
-        tokenize_text(student_profile.get("degree_name"))
-        | tokenize_text(student_profile.get("designation"))
-    )
-    baseline_tokens = curr_skill_tokens | degree_role_tokens
-
-    # Classify each candidate skill phrase as either reinforcing existing foundations or expanding new capabilities
-    reinforcing_skills: List[str] = []
-    new_expansion_skills: List[str] = []
-
-    for skill_phrase in cand_skills_list:
-        s_tokens = tokenize_text(skill_phrase)
+    new_skills_count = 0
+    total_skills_count = len(cand_skills)
+    for skill_item in cand_skills:
+        s_tokens = tokenize_for_overlap(skill_item)
         if not s_tokens:
+            new_skills_count += 1
             continue
-        if baseline_tokens and len(s_tokens & baseline_tokens) / len(s_tokens) >= 0.35:
-            reinforcing_skills.append(skill_phrase)
+        if known_skill_tokens:
+            overlap = len(s_tokens & known_skill_tokens) / len(s_tokens)
+            if overlap < 0.5:
+                new_skills_count += 1
         else:
-            new_expansion_skills.append(skill_phrase)
+            new_skills_count += 1
 
-    total_cand_skills = max(1, len(reinforcing_skills) + len(new_expansion_skills))
-    new_ratio = len(new_expansion_skills) / total_cand_skills
-    shared_ratio = len(reinforcing_skills) / total_cand_skills
-
-    # Ideal skill progression: 15% - 50% foundational bridge + 50% - 85% new capability expansion
-    if 0.50 <= new_ratio <= 0.88 and len(reinforcing_skills) >= 1:
-        progression_pts = 88.0 + min(12.0, shared_ratio * 25.0)
-    elif new_ratio > 0.88:
-        # Almost entirely new skills -> strong expansion, slightly smaller bridge
-        progression_pts = 78.0
-    elif 0.30 <= new_ratio < 0.50:
-        progression_pts = 72.0
+    if cand_skill_tokens and known_skill_tokens:
+        token_overlap_ratio = len(cand_skill_tokens & known_skill_tokens) / len(cand_skill_tokens)
+    elif not cand_skill_tokens and known_skill_tokens:
+        # Neutral fallback so programs with blank skills_covered do not get a free 0-penalty novelty bonus
+        token_overlap_ratio = float(trk_cfg.get("missing_skills_default_overlap", 0.25))
     else:
-        # >70% of skills already covered in current programme -> redundant
-        progression_pts = 48.0
-        gaps.append(
-            "High curriculum skill overlap with student's current programme; limited new skill expansion."
-        )
+        token_overlap_ratio = 0.0
 
-    # Bonus if new expansion skills align with the student's professional designation or target seniority
-    role_tokens = tokenize_text(student_profile.get("designation"))
-    new_skill_tokens = tokenize_text(" ".join(new_expansion_skills))
-    if role_tokens and (role_tokens & new_skill_tokens):
-        progression_pts = min(100.0, progression_pts + 5.0)
+    penalty_max = float(trk_cfg.get("skill_overlap_penalty_max", 0.35))
+    overlap_penalty = penalty_max * token_overlap_ratio
+    final_score = max(0.0, min(1.0, base_transition - overlap_penalty))
 
-    if new_expansion_skills:
-        preview_new = ", ".join(new_expansion_skills[:3])
-        if reinforcing_skills:
-            reasons.append(
-                f"Builds on {reinforcing_skills[0]} while adding new capabilities in {preview_new}."
-            )
-        else:
-            reasons.append(
-                f"Expands skill portfolio with {preview_new}."
-            )
-
-    return round(min(100.0, max(0.0, progression_pts)), 1), reasons, gaps
+    return final_score, {
+        "current_track": primary_curr_track or "unknown",
+        "target_track": target_track or "unknown",
+        "same_track_and_domain": same_track_and_domain,
+        "base_transition": round(base_transition, 4),
+        "token_overlap_ratio": round(token_overlap_ratio, 4),
+        "overlap_penalty": round(overlap_penalty, 4),
+        "new_skills_count": new_skills_count,
+        "total_skills_count": total_skills_count,
+    }
 
 
-# ==============================================================================
-# NEW 5-FACTOR SCORING SYSTEM (30 / 20 / 20 / 20 / 10)
-# ==============================================================================
+def score_seniority_and_experience(
+    student_profile: Dict[str, Any],
+    candidate_row: pd.Series,
+    configs: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Tuple[float, Dict[str, Any]]:
+    """Factor 3 (20 pts): Seniority & experience band fit.
 
-
-def _resolve_program_level_rank(prog_row: Optional[pd.Series]) -> Optional[int]:
-    """Extract numeric level_rank from a programme row, falling back to inferred tier if missing."""
-    if prog_row is None:
-        return None
-    raw_rank = prog_row.get("level_rank")
-    if pd.notna(raw_rank):
-        try:
-            return int(float(raw_rank))
-        except (ValueError, TypeError):
-            pass
-    return infer_program_level_tier(
-        prog_row.get("program_level"),
-        prog_row.get("minimum_experience_years"),
-        prog_row.get("program_name"),
-    )
-
-
-def _resolve_min_seniority_threshold(candidate_row: pd.Series, cand_level_rank: int) -> Optional[float]:
-    """Extract min_seniority_level (in years/threshold), falling back to minimum_experience_years."""
-    for col in ("min_seniority_level", "minimum_experience_years"):
-        val = candidate_row.get(col)
-        if pd.notna(val):
-            try:
-                return float(val)
-            except (ValueError, TypeError):
-                pass
-    # Check free-text qualification_level_min / prerequisites if numeric columns are empty
-    for text_col in ("qualification_level_min", "prerequisites", "qualification_requirements"):
-        raw_txt = str(candidate_row.get(text_col, "") or "").strip()
-        if raw_txt:
-            m = re.search(
-                r"(\d+)\s*\+?\s*years?\s+of\s+(?:total\s+)?(?:work\s+|professional\s+)?experience",
-                raw_txt,
-                re.I,
-            )
-            if m:
-                return float(m.group(1))
-    return None
-
-
-def score_level_and_seniority_fit(
-    student_profile: Dict[str, Any], candidate_row: pd.Series
-) -> Tuple[float, List[str], List[str]]:
-    """Factor 1 (30 points): Level step and seniority fit.
-
-    Logic: Highest when `level_rank` is one above the student's highest completed level
-    and seniority is at or just above `min_seniority_level`.
-    Also flags unverified prerequisites/qualification conditions for counsellor review.
+    Full points inside [min_seniority_level, max_seniority_level] and meeting minimum_experience_years;
+    reduced when seniority sits at the very top of a band or experience is far above minimum.
     """
-    reasons: List[str] = []
-    gaps: List[str] = []
+    cfgs = configs or load_all_configs()
+    params = cfgs["weights"].get("seniority_and_experience_params", {})
 
-    current_prog = student_profile.get("current_program")
+    student_sen = student_profile.get("seniority_level", 2)
     exp_years = student_profile.get("experience_years")
-    qualification = student_profile.get("qualification")
-    degree_name = student_profile.get("degree_name")
 
-    curr_level_rank = _resolve_program_level_rank(current_prog)
-    cand_level_rank = _resolve_program_level_rank(candidate_row) or 2
-
-    curr_family = (
-        str(current_prog.get("program_family_id", "")).strip()
-        if current_prog is not None and pd.notna(current_prog.get("program_family_id"))
-        else ""
-    )
-    cand_family = (
-        str(candidate_row.get("program_family_id", "")).strip()
-        if pd.notna(candidate_row.get("program_family_id"))
-        else ""
+    min_sen = int(float(candidate_row["min_seniority_level"]))
+    max_sen = int(float(candidate_row["max_seniority_level"]))
+    cand_level = int(float(candidate_row["level_rank"]))
+    min_exp = (
+        float(candidate_row["minimum_experience_years"])
+        if pd.notna(candidate_row.get("minimum_experience_years"))
+        else None
     )
 
-    # --- A. Level Step Fit (0 to 50 pts) ---
-    if curr_level_rank is None:
-        # Fallback if current programme is not in catalogue
-        if exp_years is not None:
-            if exp_years >= 12:
-                inferred_curr = 3
-            elif exp_years >= 4:
-                inferred_curr = 2
-            else:
-                inferred_curr = 1
+    score = 1.0
+    band_span = max_sen - min_sen
+    top_band_penalty = 0.0
+    if band_span > 0 and student_sen == max_sen and cand_level < 5:
+        if band_span >= int(params.get("wide_band_min_span", 2)):
+            top_band_penalty = float(params.get("top_of_wide_band_penalty", 0.15))
         else:
-            inferred_curr = 2
-        step = cand_level_rank - inferred_curr
-        if step == 1:
-            level_pts = 46.0
-            reasons.append(f"Target Level {cand_level_rank} aligns as a progressive step for the student's profile.")
-        elif step == 0:
-            level_pts = 38.0
-        else:
-            level_pts = 28.0
-        gaps.append(
-            f"Current programme '{student_profile.get('current_program_code') or 'Unknown'}' is not in programs.csv; "
-            "level step estimated from profile seniority."
-        )
+            top_band_penalty = float(params.get("top_of_narrow_band_penalty", 0.08))
+    score -= top_band_penalty
+
+    over_exp_penalty = 0.0
+    if min_exp is None or exp_years is None:
+        score *= float(params.get("missing_min_exp_factor", 0.75))
+    elif cand_level < 5:
+        grace = float(params.get("over_experience_grace_years", 10.0))
+        excess = exp_years - min_exp
+        if excess > grace:
+            per_yr = float(params.get("over_experience_penalty_per_year", 0.025))
+            max_pen = float(params.get("over_experience_max_penalty", 0.25))
+            over_exp_penalty = min(max_pen, (excess - grace) * per_yr)
+            score -= over_exp_penalty
+
+    floor = float(params.get("min_factor_floor", 0.30))
+    score = max(floor, min(1.0, score))
+
+    return score, {
+        "seniority_level": student_sen,
+        "min_seniority_level": min_sen,
+        "max_seniority_level": max_sen,
+        "experience_years": exp_years,
+        "minimum_experience_years": min_exp,
+        "top_band_penalty": round(top_band_penalty, 4),
+        "over_exp_penalty": round(over_exp_penalty, 4),
+    }
+
+
+def score_level_step(
+    student_profile: Dict[str, Any],
+    candidate_row: pd.Series,
+    configs: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Tuple[float, Dict[str, Any]]:
+    """Factor 4 (15 pts): Level step relative to highest_completed_level."""
+    cfgs = configs or load_all_configs()
+    lvl_cfg = cfgs["weights"].get("level_step_scores", {})
+
+    highest_lvl = student_profile.get("highest_completed_level")
+    cand_lvl = int(float(candidate_row["level_rank"]))
+    student_fn = student_profile.get("function", "unknown")
+    target_fn = (_clean_opt_str(candidate_row.get("target_function")) or "").lower()
+
+    is_diff_fn_complement = (
+        student_fn != "unknown"
+        and target_fn != student_fn
+        and target_fn != "general_mgmt"
+    )
+
+    if highest_lvl is None:
+        score = float(lvl_cfg.get("unknown_completed_level", 0.5))
+        step = None
+        level_gap = 0
     else:
-        step = cand_level_rank - curr_level_rank
-        if step == 1:
-            # Highest when level_rank is one above the student's highest completed level
-            level_pts = 50.0
-            reasons.append(
-                f"Optimal level step (+1): advances from Level {curr_level_rank} "
-                f"({student_profile.get('current_program_code')}) to Level {cand_level_rank}."
-            )
-        elif step == 0:
-            if curr_family and cand_family and curr_family == cand_family:
-                level_pts = 20.0
-                gaps.append(
-                    f"Same programme family ({cand_family}) and Level {cand_level_rank} as student's current course."
-                )
-            elif curr_level_rank >= 4:
-                # Already at top catalogue level (Level 4); lateral CXO/Senior programme is appropriate
-                level_pts = 44.0
-                reasons.append(
-                    f"Executive peer progression at highest catalogue tier (Level {cand_level_rank})."
-                )
-            else:
-                level_pts = 34.0
-                gaps.append(
-                    f"Same programme level (Level {cand_level_rank}) as current programme; consider Level {curr_level_rank + 1} for upward step."
-                )
+        step = cand_lvl - highest_lvl
+        ideal_target_level = min(5, highest_lvl + 1)
+        level_gap = abs(cand_lvl - ideal_target_level)
+        if is_diff_fn_complement or step < 0:
+            score = float(lvl_cfg.get("different_function_complement", 0.5))
+        elif step == 1:
+            score = float(lvl_cfg.get("step_plus_one", 1.0))
         elif step == 2:
-            # Two steps above (e.g. Level 2 -> Level 4)
-            level_pts = 40.0
-            reasons.append(
-                f"Accelerated progression (+2 levels) from Level {curr_level_rank} to senior executive Level {cand_level_rank}."
-            )
-        elif step > 2:
-            level_pts = 30.0
-            gaps.append(
-                f"Large level jump from Level {curr_level_rank} to Level {cand_level_rank}."
-            )
+            score = float(lvl_cfg.get("step_plus_two", 0.75))
+        elif step == 0:
+            score = float(lvl_cfg.get("step_equal", 0.5))
         else:
-            # Candidate level_rank is below student's current level_rank (step < 0)
-            level_pts = max(14.0, 26.0 + step * 8.0)
-            gaps.append(
-                f"Candidate programme (Level {cand_level_rank}) is below the student's current programme level (Level {curr_level_rank})."
-            )
+            score = float(lvl_cfg.get("step_large_jump", 0.4))
 
-    # --- B. Seniority Fit against min_seniority_level / minimum_experience_years (0 to 50 pts) ---
-    min_sen = _resolve_min_seniority_threshold(candidate_row, cand_level_rank)
-
-    if exp_years is None:
-        sen_pts = 32.0
-        gaps.append(
-            "Counsellor Verification (Experience): Student's work experience / seniority years are missing; verify seniority suitability manually."
-        )
-    elif min_sen is None:
-        # Infer expected seniority band from cand_level_rank
-        expected_min = 10.0 if cand_level_rank >= 4 else (7.0 if cand_level_rank == 3 else 3.0)
-        if exp_years >= expected_min and (exp_years - expected_min) <= 8.0:
-            sen_pts = 46.0
-            reasons.append(
-                f"Student's {exp_years:.0f} years of experience fits Level {cand_level_rank} cohort seniority."
-            )
-        elif exp_years > expected_min + 8.0:
-            sen_pts = 40.0
-        else:
-            sen_pts = 28.0
-            gaps.append(
-                f"Suitability Note: Level {cand_level_rank} cohort typically has {expected_min:.0f}+ years of experience (student has {exp_years:.0f} yrs)."
-            )
-    else:
-        if exp_years < min_sen:
-            deficit = min_sen - exp_years
-            sen_pts = max(10.0, 38.0 - deficit * 6.0)
-            gaps.append(
-                f"Counsellor Verification (Experience): Programme requires min_seniority_level of {min_sen:.0f}+ years, "
-                f"while student has {exp_years:.0f} year(s)."
-            )
-        else:
-            over_min = exp_years - min_sen
-            if over_min <= 6.0:
-                # Highest when seniority is at or just above min_seniority_level
-                sen_pts = 50.0
-                reasons.append(
-                    f"Student seniority ({exp_years:.0f} yrs) is at or just above the programme's minimum seniority level ({min_sen:.0f}+ yrs)."
-                )
-            elif over_min <= 11.0:
-                sen_pts = 44.0
-                reasons.append(
-                    f"Meets minimum seniority level of {min_sen:.0f}+ years ({exp_years:.0f} years experience)."
-                )
-            else:
-                sen_pts = 35.0
-                if min_sen <= 3.0:
-                    gaps.append(
-                        f"Minimum seniority level is {min_sen:.0f}+ years; with {exp_years:.0f} years of experience, student may prefer a higher-seniority cohort."
-                    )
-                else:
-                    reasons.append(
-                        f"Exceeds the {min_sen:.0f}+ years minimum seniority threshold ({exp_years:.0f} years total)."
-                    )
-
-    # --- C. Qualification & Prerequisite Verification Notes ---
-    qual_req_raw = str(
-        candidate_row.get("qualification_level_min")
-        or candidate_row.get("qualification_requirements")
-        or ""
-    ).strip()
-    prereq_raw = str(candidate_row.get("prerequisites") or "").strip()
-
-    if not qualification and not degree_name:
-        gaps.append(
-            "Counsellor Verification (Qualification): Student qualification/degree details are incomplete; verify graduate degree eligibility."
-        )
-
-    combined_req_text = f"{qual_req_raw} ; {prereq_raw}".lower()
-    verification_flags: List[str] = []
-    if "50%" in combined_req_text or "45%" in combined_req_text:
-        verification_flags.append("minimum 50% aggregate marks in graduation")
-    if "sop" in combined_req_text:
-        verification_flags.append("Statement of Purpose (SOP) & profile screening")
-    if "mast" in combined_req_text or "personal interview" in combined_req_text:
-        verification_flags.append("admission test (MAST) & personal interview")
-    if "attendance" in combined_req_text:
-        verification_flags.append("minimum attendance requirement for completion certificate")
-
-    if verification_flags:
-        gaps.append(
-            f"Counsellor Verification (Prerequisites): Confirm {', '.join(verification_flags)}."
-        )
-
-    total_score = min(100.0, max(0.0, level_pts + sen_pts))
-    return round(total_score, 1), reasons, gaps
+    return score, {
+        "completed_level": highest_lvl,
+        "target_level": cand_lvl,
+        "level_step": step,
+        "level_rank_gap": level_gap,
+        "is_different_function_complement": is_diff_fn_complement,
+    }
 
 
-def score_career_track_transition(
-    student_profile: Dict[str, Any], candidate_row: pd.Series
-) -> Tuple[float, List[str], List[str]]:
-    """Factor 2 (20 points): Career track transition.
+def _score_industry_match(
+    current_industry: Optional[str],
+    target_industries_raw: Any,
+    params: Dict[str, Any],
+) -> Tuple[float, str]:
+    """Compute minor industry match signal (exact / neutral / mismatch).
 
-    Logic: Lookup from a 4x4 track table (Technical, Domain Specialist, Business Strategy, Leadership).
-    e.g. Technical -> Leadership scores high (95), Technical -> Technical scores low (40).
+    Handles both explicit industry lists and 'Cross-industry (Industry A; Industry B; ...)'
+    strings consistently: matching an explicitly listed industry scores matched (1.0),
+    unmatched cross-industry/agnostic/unspecified scores neutral (0.5), and unmatched
+    narrow specialist lists (e.g. Finance-only) score mismatch (0.2).
     """
-    reasons: List[str] = []
-    gaps: List[str] = []
+    raw_target = (_clean_opt_str(target_industries_raw) or "").lower()
+    if not current_industry or not raw_target or raw_target == "all":
+        return float(params.get("industry_neutral", 0.5)), "neutral"
 
-    current_prog = student_profile.get("current_program")
-    cand_track = normalize_career_track(candidate_row.get("career_track")) or "Leadership"
-    cand_domain = str(candidate_row.get("domain", "")).strip()
-
-    curr_track: Optional[str] = None
-    if current_prog is not None:
-        curr_track = normalize_career_track(current_prog.get("career_track"))
-
-    if curr_track is None:
-        # Infer student's current track from designation/degree if current programme is missing from catalog
-        desig_deg_tokens = tokenize_text(student_profile.get("designation")) | tokenize_text(
-            student_profile.get("degree_name")
-        )
-        if desig_deg_tokens & {"chief", "cxo_executive", "vice_president", "director", "general_manager", "managing_director"}:
-            curr_track = "Leadership"
-        elif desig_deg_tokens & {"strategy", "strategic", "consulting", "business"}:
-            curr_track = "Business Strategy"
-        elif desig_deg_tokens & {"human_resources", "chief_human_resources_officer", "project_manager", "project_management", "banking_financial_services", "operations"}:
-            curr_track = "Domain Specialist"
-        else:
-            curr_track = "Technical"
-
-    base_score = CAREER_TRACK_TRANSITION_MATRIX.get((curr_track, cand_track), 70.0)
-
-    # Check programme family repetition (e.g. FAM_EPLAI -> FAM_EPLAI or FAM_EPGAAI -> FAM_EPGAAI)
-    curr_family = (
-        str(current_prog.get("program_family_id", "")).strip()
-        if current_prog is not None and pd.notna(current_prog.get("program_family_id"))
-        else ""
-    )
-    cand_family = (
-        str(candidate_row.get("program_family_id", "")).strip()
-        if pd.notna(candidate_row.get("program_family_id"))
-        else ""
+    is_broad = (
+        "not specified" in raw_target
+        or "cross-industry" in raw_target
+        or "industry-agnostic" in raw_target
     )
 
-    if curr_family and cand_family and curr_family == cand_family:
-        base_score = min(base_score, 35.0)
-        gaps.append(
-            f"Candidate programme is in the same programme family ({cand_family}) as the student's current course."
-        )
-        return round(base_score, 1), reasons, gaps
-
-    # Refine Domain Specialist and functional CXO transitions based on functional domain match
-    curr_dom_str = (
-        str(current_prog.get("domain", "")).lower()
-        if current_prog is not None
-        else ""
+    # Extract explicit industry list tokens (ignoring generic boilerplate words)
+    stripped_boilerplate = re.sub(
+        r"not specified|cross-industry|industry-agnostic|examples cover|includes functions such as",
+        " ",
+        raw_target,
     )
-    curr_themes = classify_domain_themes(
-        f"{curr_dom_str} {student_profile.get('designation') or ''}"
-    )
-    cand_themes = classify_domain_themes(
-        f"{cand_domain} {candidate_row.get('program_name') or ''}"
-    )
+    target_tokens = tokenize_for_overlap(stripped_boilerplate)
 
-    if cand_track == "Domain Specialist":
-        if curr_themes and cand_themes:
-            if curr_themes & cand_themes:
-                # Same specialist domain (e.g. DHRL -> IIML-CXO / CHRO / SHRL)
-                cand_rank = _resolve_program_level_rank(candidate_row) or 2
-                curr_rank = _resolve_program_level_rank(current_prog) or 2
-                if curr_track == "Domain Specialist":
-                    base_score = 95.0 if cand_rank > curr_rank else 88.0
-                    reasons.append(
-                        f"Advances {curr_track} track within {', '.join(sorted(curr_themes & cand_themes))}."
-                    )
-            else:
-                # Unrelated specialist functional domain (e.g. Technical AI -> CHRO or HR -> COO/CFO)
-                base_score = min(base_score, 45.0)
-                gaps.append(
-                    f"Track transitions into a different functional specialist domain ({cand_domain})."
-                )
-    elif cand_track == "Leadership":
-        # Check if candidate is a specialized CTO leadership course while student is non-technical (e.g. HR)
-        cand_code_upper = str(candidate_row.get("program_code", "")).upper()
-        if ("CTO" in cand_code_upper or "chief technology officer" in cand_domain.lower()) and (
-            "Human Resources & People Leadership" in curr_themes
-            and "Digital & Technology Leadership" not in curr_themes
-            and "AI & Generative AI" not in curr_themes
-        ):
-            base_score = 52.0
-            gaps.append(
-                f"Candidate track is specialized Technology/CTO Leadership, outside student's current functional track."
-            )
+    ind_key = current_industry.strip().lower()
+    student_tokens = INDUSTRY_SYNONYMS.get(ind_key, tokenize_for_overlap(current_industry))
 
-    if base_score >= 85.0 and not reasons:
-        reasons.append(
-            f"High-value career track transition from {curr_track} to {cand_track} ({cand_domain})."
-        )
-    elif base_score >= 70.0 and not reasons:
-        reasons.append(
-            f"Complementary track move from {curr_track} to {cand_track}."
-        )
-    elif base_score < 60.0 and not gaps:
-        gaps.append(
-            f"Career track transition ({curr_track} \u2192 {cand_track}) offers limited track progression."
-        )
-
-    return round(min(100.0, max(0.0, base_score)), 1), reasons, gaps
+    if target_tokens and (student_tokens & target_tokens):
+        return float(params.get("industry_exact_match", 1.0)), "matched"
+    if is_broad or not target_tokens:
+        return float(params.get("industry_neutral", 0.5)), "neutral"
+    return float(params.get("industry_mismatch", 0.2)), "mismatch"
 
 
-def score_skill_novelty(
-    student_profile: Dict[str, Any], candidate_row: pd.Series
-) -> Tuple[float, List[str], List[str]]:
-    """Factor 3 (20 points): Skill novelty.
+def score_goal_and_industry(
+    student_profile: Dict[str, Any],
+    candidate_row: pd.Series,
+    configs: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Tuple[Optional[float], Dict[str, Any]]:
+    """Factor 5 (10 pts): Match goal_text tokens to skills_covered, domain, and target_roles,
+    plus current_industry vs target_industries as a minor tiebreak.
 
-    Logic: Share of `skills_covered` that is new to the student.
+    Returns (None, meta) when goal_text is empty so its weight is redistributed proportionally.
     """
-    reasons: List[str] = []
-    gaps: List[str] = []
+    cfgs = configs or load_all_configs()
+    params = cfgs["weights"].get("goal_and_industry_params", {})
 
-    current_prog = student_profile.get("current_program")
-    cand_skills_list = parse_multi_value_field(candidate_row.get("skills_covered"))
-
-    if not cand_skills_list:
-        gaps.append(
-            "Candidate programme has no structured skills_covered list in catalogue (novelty estimated from programme summary)."
-        )
-        cand_summary_tokens = tokenize_text(
-            candidate_row.get("program_summary") or candidate_row.get("program_description")
-        )
-        if cand_summary_tokens:
-            curr_summary_tokens = (
-                tokenize_text(
-                    current_prog.get("program_summary") or current_prog.get("program_description")
-                )
-                if current_prog is not None
-                else set()
-            )
-            if curr_summary_tokens:
-                new_toks = cand_summary_tokens - curr_summary_tokens
-                est_share = len(new_toks) / max(1, len(cand_summary_tokens))
-                return round(max(25.0, min(95.0, est_share * 100.0)), 1), reasons, gaps
-            return 68.0, reasons, gaps
-        return 55.0, reasons, gaps
-
-    # Student's existing skill phrases from their current programme
-    curr_skills_list: List[str] = []
-    if current_prog is not None:
-        curr_skills_list = parse_multi_value_field(current_prog.get("skills_covered"))
-
-    curr_skill_token_sets: List[Set[str]] = [
-        tokenize_text(s) for s in curr_skills_list if tokenize_text(s)
-    ]
-    fallback_known_tokens: Set[str] = (
-        tokenize_text(student_profile.get("degree_name"))
-        | tokenize_text(student_profile.get("designation"))
+    ind_score, ind_status = _score_industry_match(
+        student_profile.get("current_industry"),
+        candidate_row.get("target_industries"),
+        params,
     )
 
-    new_skills: List[str] = []
-    known_skills: List[str] = []
-
-    for skill_phrase in cand_skills_list:
-        s_tokens = tokenize_text(skill_phrase)
-        if not s_tokens:
-            continue
-        is_already_known = False
-        if curr_skill_token_sets:
-            # Pairwise phrase comparison: a skill is already covered if it shares >= 60% of tokens with any existing skill phrase
-            for existing_set in curr_skill_token_sets:
-                overlap = len(s_tokens & existing_set) / max(1, min(len(s_tokens), len(existing_set)))
-                if overlap >= 0.60:
-                    is_already_known = True
-                    break
-        elif fallback_known_tokens:
-            if (len(s_tokens & fallback_known_tokens) / len(s_tokens)) >= 0.60:
-                is_already_known = True
-
-        if is_already_known:
-            known_skills.append(skill_phrase)
-        else:
-            new_skills.append(skill_phrase)
-
-    total_skills = max(1, len(new_skills) + len(known_skills))
-    novelty_share = len(new_skills) / total_skills
-
-    # Convert share (0.0 - 1.0) to 0-100 score (with a small non-zero floor of 10.0 so valid candidates aren't 0.0)
-    novelty_score = max(10.0, round(novelty_share * 100.0, 1))
-
-    if new_skills:
-        preview_new = ", ".join(new_skills[:3])
-        reasons.append(
-            f"{int(round(novelty_share * 100))}% skill novelty ({len(new_skills)}/{total_skills} new skills), "
-            f"introducing {preview_new}."
-        )
-    if novelty_share < 0.45:
-        gaps.append(
-            f"Low skill novelty ({int(round(novelty_share * 100))}% new): substantial overlap with skills already covered in student's current programme."
-        )
-
-    return min(100.0, novelty_score), reasons, gaps
-
-
-def score_role_and_industry_fit(
-    student_profile: Dict[str, Any], candidate_row: pd.Series
-) -> Tuple[float, List[str], List[str]]:
-    """Factor 4 (20 points): Role and industry fit.
-
-    Logic: `target_roles` and `target_industries` vs the student's `designation` and `industry`.
-    """
-    return score_professional_relevance(student_profile, candidate_row)
-
-
-def score_goal_alignment(
-    student_profile: Dict[str, Any], candidate_row: pd.Series
-) -> Tuple[Optional[float], List[str], List[str]]:
-    """Factor 5 (10 points): Goal alignment.
-
-    Logic: Only evaluated when `goal_text` exists on the student profile; otherwise returns None
-    so its 10 points are redistributed across the other 4 factors.
-    """
     goal_text = student_profile.get("goal_text")
-    if not goal_text or not str(goal_text).strip():
-        return None, [], []
-
-    reasons: List[str] = []
-    gaps: List[str] = []
-
-    goal_tokens = tokenize_text(goal_text)
+    goal_tokens = tokenize_for_overlap(goal_text)
     if not goal_tokens:
-        return None, [], []
+        return None, {
+            "goal_active": False,
+            "matched_goal_tokens": [],
+            "industry_status": ind_status,
+            "industry_score": round(ind_score, 4),
+        }
 
-    cand_text = " ".join(
+    cand_skills_clean = " ".join(parse_normalized_skills(candidate_row.get("skills_covered")))
+    cand_goal_text = " ".join(
         [
-            str(candidate_row.get("program_name", "") or ""),
-            str(candidate_row.get("domain", "") or ""),
-            str(candidate_row.get("career_track", "") or ""),
-            str(candidate_row.get("skills_covered", "") or ""),
-            str(candidate_row.get("target_roles", "") or ""),
-            str(candidate_row.get("program_summary", "") or candidate_row.get("program_description", "") or ""),
-            str(candidate_row.get("positioning_note", "") or ""),
+            cand_skills_clean,
+            _clean_opt_str(candidate_row.get("domain")) or "",
+            _clean_opt_str(candidate_row.get("target_roles")) or "",
         ]
     )
-    cand_tokens = tokenize_text(cand_text)
+    cand_tokens = tokenize_for_overlap(cand_goal_text)
+    matched = sorted(goal_tokens & cand_tokens)
+    goal_recall = len(matched) / max(1, min(len(goal_tokens), 6))
+    goal_recall = min(1.0, goal_recall)
 
-    shared_tokens = goal_tokens & cand_tokens
-    token_recall = len(shared_tokens) / max(1, min(len(goal_tokens), 8))
+    goal_subw = float(params.get("goal_subweight", 0.85))
+    ind_subw = float(params.get("industry_subweight", 0.15))
+    combined = max(0.0, min(1.0, goal_subw * goal_recall + ind_subw * ind_score))
 
-    goal_themes = classify_domain_themes(goal_text)
-    cand_themes = classify_domain_themes(
-        f"{candidate_row.get('domain', '')} {candidate_row.get('program_name', '')} {candidate_row.get('career_track', '')}"
-    )
-    shared_themes = goal_themes & cand_themes
+    return combined, {
+        "goal_active": True,
+        "matched_goal_tokens": matched,
+        "goal_recall": round(goal_recall, 4),
+        "industry_status": ind_status,
+        "industry_score": round(ind_score, 4),
+    }
 
-    score = 35.0 + token_recall * 45.0 + (20.0 if shared_themes else 0.0)
-    score = round(min(100.0, max(15.0, score)), 1)
 
-    if shared_tokens or shared_themes:
-        matched_preview = ", ".join(sorted(list(shared_tokens))[:4]) or ", ".join(sorted(list(shared_themes)))
+# ==============================================================================
+# TEMPLATE-ONLY REASONS (NO FREE-TEXT CLAIMS)
+# ==============================================================================
+
+
+def build_template_reasons(
+    fn_meta: Dict[str, Any],
+    comp_meta: Dict[str, Any],
+    sen_meta: Dict[str, Any],
+    lvl_meta: Dict[str, Any],
+    goal_meta: Dict[str, Any],
+) -> List[str]:
+    """Generate deterministic reasons strictly from templates filled with matched fields."""
+    reasons: List[str] = []
+
+    # 1. Function fit template
+    s_fn = fn_meta["student_function"]
+    t_fn = fn_meta["target_function"]
+    if s_fn == "unknown":
         reasons.append(
-            f"Aligns with student's stated goal ({matched_preview})."
+            f"Student function is unknown; neutral function fit applied for {t_fn}."
+        )
+    elif s_fn == t_fn:
+        reasons.append(
+            f"Matches student function ({s_fn}) with program target function ({t_fn})."
+        )
+    elif t_fn == "general_mgmt":
+        reasons.append(
+            f"Broadens student function ({s_fn}) into general management ({t_fn})."
+        )
+    elif t_fn == "technology":
+        reasons.append(
+            f"Complements student function ({s_fn}) with {t_fn} capabilities."
         )
     else:
-        gaps.append(
-            "Limited direct keyword overlap with student's stated goal_text."
+        reasons.append(
+            f"Cross-function transition from {s_fn} to {t_fn}."
         )
 
-    return score, reasons, gaps
+    # 2. Career track transition template
+    curr_track = comp_meta["current_track"]
+    target_track = comp_meta["target_track"]
+    if curr_track != "unknown":
+        reasons.append(f"Moves from {curr_track} to {target_track}.")
+    else:
+        reasons.append(f"Targets the {target_track} track (current program track unavailable).")
+
+    # 3. Seniority & experience template
+    reasons.append(
+        f"Student seniority is {sen_meta['seniority_level']}; "
+        f"program needs {sen_meta['min_seniority_level']} to {sen_meta['max_seniority_level']}."
+    )
+    if sen_meta.get("experience_years") is not None and sen_meta.get("minimum_experience_years") is not None:
+        reasons.append(
+            f"Student has {sen_meta['experience_years']:g} years experience; "
+            f"program requires {sen_meta['minimum_experience_years']:g}+ years."
+        )
+
+    # 4. Skills novelty template
+    total_skills = comp_meta["total_skills_count"]
+    new_skills = comp_meta["new_skills_count"]
+    if total_skills > 0:
+        reasons.append(f"{new_skills} of {total_skills} skills are new.")
+    else:
+        reasons.append("Program skills list is not specified in catalogue.")
+
+    # 5. Level step template
+    if lvl_meta.get("completed_level") is not None:
+        reasons.append(
+            f"Program level is {lvl_meta['target_level']} vs completed level {lvl_meta['completed_level']}."
+        )
+
+    # 6. Goal template (only when goal_text is present and matches tokens)
+    matched_goal = goal_meta.get("matched_goal_tokens", [])
+    if goal_meta.get("goal_active") and matched_goal:
+        preview = ", ".join(matched_goal[:5])
+        reasons.append(f"Goal matches {len(matched_goal)} keyword(s): {preview}.")
+
+    return reasons
+
+
+# ==============================================================================
+# CANDIDATE SCORING, RE-RANKING & TOP-LEVEL ORCHESTRATION
+# ==============================================================================
 
 
 def score_candidate_program(
     student_profile: Dict[str, Any],
     candidate_row: pd.Series,
     weights: Optional[Dict[str, float]] = None,
+    configs: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Step 4: Score a single candidate programme across the weighted dimensions."""
-    # ------------------------------------------------------------------
-    # OLD 4-FACTOR SCORING WAY (Commented out as requested for comparison)
-    # ------------------------------------------------------------------
-    # norm_weights = normalize_weights(weights)
-    # c_score, c_reasons, c_gaps = score_current_program_relevance(student_profile, candidate_row)
-    # p_score, p_reasons, p_gaps = score_professional_relevance(student_profile, candidate_row)
-    # e_score, e_reasons, e_gaps = score_experience_and_qualification_fit(student_profile, candidate_row)
-    # s_score, s_reasons, s_gaps = score_skill_progression(student_profile, candidate_row)
-    #
-    # overall_score = (
-    #     c_score * norm_weights["current_program_relevance"]
-    #     + p_score * norm_weights["professional_relevance"]
-    #     + e_score * norm_weights["experience_qualification_fit"]
-    #     + s_score * norm_weights["skill_progression"]
-    # )
+    """Score a single eligible candidate program across the 5 config-driven factors."""
+    cfgs = configs or load_all_configs()
 
-    # ------------------------------------------------------------------
-    # NEW 5-FACTOR SCORING WAY (30 / 20 / 20 / 20 / 10 with redistribution)
-    # ------------------------------------------------------------------
-    lvl_score, lvl_reasons, lvl_gaps = score_level_and_seniority_fit(student_profile, candidate_row)
-    trk_score, trk_reasons, trk_gaps = score_career_track_transition(student_profile, candidate_row)
-    nov_score, nov_reasons, nov_gaps = score_skill_novelty(student_profile, candidate_row)
-    rol_score, rol_reasons, rol_gaps = score_role_and_industry_fit(student_profile, candidate_row)
-    gol_score, gol_reasons, gol_gaps = score_goal_alignment(student_profile, candidate_row)
+    fn_val, fn_meta = score_function_fit(student_profile, candidate_row, cfgs)
+    comp_val, comp_meta = score_complement_and_novelty(student_profile, candidate_row, cfgs)
+    sen_val, sen_meta = score_seniority_and_experience(student_profile, candidate_row, cfgs)
+    lvl_val, lvl_meta = score_level_step(student_profile, candidate_row, cfgs)
+    goal_val, goal_meta = score_goal_and_industry(student_profile, candidate_row, cfgs)
 
-    has_goal = gol_score is not None
-    eff_weights = normalize_weights(weights, has_goal_text=has_goal)
+    has_goal = goal_val is not None
+    active_weights = normalize_weights(weights, has_goal_text=has_goal, configs=cfgs)
 
-    overall_score = (
-        lvl_score * eff_weights["level_and_seniority_fit"]
-        + trk_score * eff_weights["career_track_transition"]
-        + nov_score * eff_weights["skill_novelty"]
-        + rol_score * eff_weights["role_and_industry_fit"]
-        + ((gol_score or 0.0) * eff_weights["goal_alignment"] if has_goal else 0.0)
-    )
+    fn_pts = fn_val * active_weights["function_fit"]
+    comp_pts = comp_val * active_weights["complement_and_novelty"]
+    sen_pts = sen_val * active_weights["seniority_and_experience"]
+    lvl_pts = lvl_val * active_weights["level_step"]
+    goal_pts = (goal_val or 0.0) * active_weights["goal_and_industry"] if has_goal else 0.0
 
-    # Deduplicate reasons and potential gaps while preserving order
-    all_reasons: List[str] = []
-    for r in lvl_reasons + trk_reasons + nov_reasons + rol_reasons + gol_reasons:
-        if r and r not in all_reasons:
-            all_reasons.append(r)
+    total_score = round(min(100.0, max(0.0, fn_pts + comp_pts + sen_pts + lvl_pts + goal_pts)), 1)
 
-    all_gaps: List[str] = []
-    for g in lvl_gaps + trk_gaps + nov_gaps + rol_gaps + gol_gaps:
-        if g and g not in all_gaps:
-            all_gaps.append(g)
+    factor_breakdown = {
+        "function_fit": {
+            "score_0_to_1": round(fn_val, 4),
+            "score_0_to_100": round(fn_val * 100.0, 1),
+            "active_weight": round(active_weights["function_fit"], 2),
+            "points": round(fn_pts, 2),
+        },
+        "complement_and_novelty": {
+            "score_0_to_1": round(comp_val, 4),
+            "score_0_to_100": round(comp_val * 100.0, 1),
+            "active_weight": round(active_weights["complement_and_novelty"], 2),
+            "points": round(comp_pts, 2),
+        },
+        "seniority_and_experience": {
+            "score_0_to_1": round(sen_val, 4),
+            "score_0_to_100": round(sen_val * 100.0, 1),
+            "active_weight": round(active_weights["seniority_and_experience"], 2),
+            "points": round(sen_pts, 2),
+        },
+        "level_step": {
+            "score_0_to_1": round(lvl_val, 4),
+            "score_0_to_100": round(lvl_val * 100.0, 1),
+            "active_weight": round(active_weights["level_step"], 2),
+            "points": round(lvl_pts, 2),
+        },
+        "goal_and_industry": {
+            "score_0_to_1": round(goal_val, 4) if has_goal else None,
+            "score_0_to_100": round(goal_val * 100.0, 1) if has_goal else None,
+            "active_weight": round(active_weights["goal_and_industry"], 2),
+            "points": round(goal_pts, 2) if has_goal else None,
+        },
+    }
 
-    prereq_val = candidate_row.get("prerequisites")
-    if pd.isna(prereq_val) or not str(prereq_val).strip():
-        qual_fallback = (
-            candidate_row.get("qualification_level_min")
-            if pd.notna(candidate_row.get("qualification_level_min"))
-            else candidate_row.get("qualification_requirements")
-        )
-        prerequisites_text = (
-            str(qual_fallback).strip()
-            if pd.notna(qual_fallback) and str(qual_fallback).strip()
-            else "No specific prerequisites stated in catalogue."
-        )
-    else:
-        prerequisites_text = str(prereq_val).strip()
+    reasons = build_template_reasons(fn_meta, comp_meta, sen_meta, lvl_meta, goal_meta)
 
-    level_rank_val = _resolve_program_level_rank(candidate_row)
-    career_track_val = normalize_career_track(candidate_row.get("career_track")) or "Not Specified"
-    program_level_display = (
-        str(candidate_row.get("program_level")).strip()
-        if pd.notna(candidate_row.get("program_level")) and str(candidate_row.get("program_level")).strip()
-        else (f"Level {level_rank_val} ({career_track_val})" if level_rank_val else career_track_val)
-    )
+    # Verification notes (factual catalogue fields only)
+    potential_gaps: List[str] = []
+    qual_req = _clean_opt_str(candidate_row.get("qualification_level_min")) or "Not Specified"
+    if "50%" in qual_req or "45%" in qual_req:
+        potential_gaps.append(f"Verify graduation score requirement: {qual_req}.")
+    if "sop" in qual_req.lower():
+        potential_gaps.append("Verify Statement of Purpose (SOP) screening requirement.")
+    if "attendance" in qual_req.lower():
+        potential_gaps.append("Confirm attendance requirement for completion certificate.")
+    if sen_meta["minimum_experience_years"] is None:
+        potential_gaps.append("Program minimum_experience_years is blank in catalogue; verify manually.")
+    if comp_meta["total_skills_count"] == 0:
+        potential_gaps.append("Program skills_covered is blank in catalogue.")
+    if str(student_profile.get("working_status") or "").strip().lower() == "no":
+        potential_gaps.append("Student working_status is 'no'; verify current employment eligibility.")
 
-    qual_req_display = (
-        str(candidate_row.get("qualification_level_min")).strip()
-        if pd.notna(candidate_row.get("qualification_level_min"))
-        else (
-            str(candidate_row.get("qualification_requirements")).strip()
-            if pd.notna(candidate_row.get("qualification_requirements"))
-            else "Not Specified"
-        )
-    )
+    prog_code = standardize_program_code(candidate_row.get("program_code")) or ""
+    prog_name = _clean_opt_str(candidate_row.get("program_name")) or prog_code
+    family_id = _clean_opt_str(candidate_row.get("program_family_id")) or prog_code
+    institute = _normalize_institute_name(candidate_row.get("institute"))
+    domain = _clean_opt_str(candidate_row.get("domain")) or "Not Specified"
+    career_track = (_clean_opt_str(candidate_row.get("career_track")) or "unknown").lower()
+    target_function = (_clean_opt_str(candidate_row.get("target_function")) or "unknown").lower()
+    level_rank = int(float(candidate_row["level_rank"]))
+    min_sen = int(float(candidate_row["min_seniority_level"]))
+    max_sen = int(float(candidate_row["max_seniority_level"]))
+    duration = _clean_opt_str(candidate_row.get("duration")) or "Not Specified"
 
     active_signals_count = int(student_profile.get("active_signals_count", 5 if has_goal else 4))
     signals_summary = f"based on {active_signals_count} signals"
 
+    student_attrs_used = {
+        "function": student_profile.get("function"),
+        "seniority_level": student_profile.get("seniority_level"),
+        "seniority_confidence": student_profile.get("seniority_confidence"),
+        "experience_years": student_profile.get("experience_years"),
+        "qualification_ordinal": student_profile.get("qualification_ordinal"),
+        "highest_completed_level": student_profile.get("highest_completed_level"),
+        "known_tracks": sorted(student_profile.get("known_tracks", set())),
+        "known_domains": sorted(student_profile.get("known_domains", set())),
+        "current_industry": student_profile.get("current_industry"),
+        "has_goal_text": has_goal,
+    }
+
     return {
-        "program_code": str(candidate_row.get("program_code", "")).strip(),
-        "program_name": str(candidate_row.get("program_name", "")).strip(),
-        "institute": (
-            str(candidate_row.get("institute", "")).strip()
-            if pd.notna(candidate_row.get("institute"))
-            else "Not Specified"
-        ),
-        "program_family_id": (
-            str(candidate_row.get("program_family_id", "")).strip()
-            if pd.notna(candidate_row.get("program_family_id"))
-            else "Not Specified"
-        ),
-        "domain": str(candidate_row.get("domain", "")).strip(),
-        "career_track": career_track_val,
-        "level_rank": level_rank_val,
-        "min_seniority_level": (
-            float(candidate_row.get("min_seniority_level"))
-            if pd.notna(candidate_row.get("min_seniority_level"))
-            else None
-        ),
-        "program_level": program_level_display,
-        "duration": str(candidate_row.get("duration", "") or "Not Specified").strip(),
-        "minimum_experience_years": (
-            float(candidate_row.get("minimum_experience_years"))
-            if pd.notna(candidate_row.get("minimum_experience_years"))
-            else None
-        ),
-        "maximum_experience_years": (
-            float(candidate_row.get("maximum_experience_years"))
-            if pd.notna(candidate_row.get("maximum_experience_years"))
-            else None
-        ),
-        "qualification_level_min": qual_req_display,
-        "qualification_requirements": qual_req_display,
-        "overall_match_score": round(overall_score, 1),
-        # New 5-factor scores
-        "level_and_seniority_fit_score": round(lvl_score, 1),
-        "career_track_transition_score": round(trk_score, 1),
-        "skill_novelty_score": round(nov_score, 1),
-        "role_and_industry_fit_score": round(rol_score, 1),
-        "goal_alignment_score": round(gol_score, 1) if gol_score is not None else None,
+        "program_code": prog_code,
+        "program_name": prog_name,
+        "program_family_id": family_id,
+        "program_family_label": format_family_label(family_id),
+        "program_family_display": f"{format_family_label(family_id)}: {institute}",
+        "institute": institute,
+        "institute_alternatives": [],
+        "domain": domain,
+        "career_track": career_track,
+        "target_function": target_function,
+        "level_rank": level_rank,
+        "level_rank_gap": lvl_meta["level_rank_gap"],
+        "industry_score": goal_meta["industry_score"],
+        "industry_status": goal_meta["industry_status"],
+        "min_seniority_level": min_sen,
+        "max_seniority_level": max_sen,
+        "minimum_experience_years": sen_meta["minimum_experience_years"],
+        "qualification_level_min": qual_req,
+        "qualification_requirements": qual_req,
+        "prerequisites": qual_req,
+        "program_level": f"Level {level_rank} ({career_track.replace('_', ' ').title()})",
+        "duration": duration,
+        # Primary score & breakdown
+        "score": total_score,
+        "overall_match_score": total_score,
+        "factor_breakdown": factor_breakdown,
+        "reasons": reasons,
+        "match_reasons": reasons,
+        "potential_gaps": potential_gaps,
+        "student_attributes_used": student_attrs_used,
+        # Convenience factor score keys (0-100 scale)
+        "function_fit_score": round(fn_val * 100.0, 1),
+        "complement_and_novelty_score": round(comp_val * 100.0, 1),
+        "seniority_and_experience_score": round(sen_val * 100.0, 1),
+        "level_step_score": round(lvl_val * 100.0, 1),
+        "goal_and_industry_score": round(goal_val * 100.0, 1) if has_goal else None,
         "has_goal_text": has_goal,
         "active_signals_count": active_signals_count,
         "signals_summary": signals_summary,
-        "effective_weights": eff_weights,
-        # Legacy compatibility score keys mapped to new factor scores
-        "current_program_relevance_score": round(trk_score, 1),
-        "professional_relevance_score": round(rol_score, 1),
-        "experience_qualification_score": round(lvl_score, 1),
-        "skill_progression_score": round(nov_score, 1),
-        "match_reasons": all_reasons,
-        "potential_gaps": all_gaps,
-        "prerequisites": prerequisites_text,
+        "effective_weights": active_weights,
         "data_coverage_ratio": student_profile.get("coverage_ratio", 1.0),
     }
 
 
-def rank_candidate_programs(
-    student_record: pd.Series,
-    programs_df: pd.DataFrame,
-    top_k: int = 3,
-    preferred_domain: Optional[str] = None,
-    weights: Optional[Dict[str, float]] = None,
-) -> Dict[str, Any]:
-    """Step 5 & 6: Score, rank, and return the top-K recommended programmes along with
-    data coverage warnings and student profile metadata.
-    """
-    student_profile = extract_student_profile(student_record, programs_df)
-    candidates_df = filter_candidate_programs(
-        programs_df=programs_df,
-        current_program_code=student_profile.get("current_program_code"),
-        preferred_domain=preferred_domain,
+def _tiebreak_key(item: Dict[str, Any]) -> Tuple[float, int, str]:
+    """Deterministic tiebreak: higher score, then lower level_rank gap, then program_code alphabetically."""
+    return (
+        -float(item["score"]),
+        int(item.get("level_rank_gap", 0)),
+        str(item["program_code"]),
     )
 
+
+def _deterministic_only_key(item: Dict[str, Any]) -> Tuple[int, str, float]:
+    """Deterministic tiebreak applied when candidates are within tie_margin:
+    lower level_rank gap, then program_code alphabetically."""
+    return (
+        int(item.get("level_rank_gap", 0)),
+        str(item["program_code"]),
+        -float(item["score"]),
+    )
+
+
+def sort_with_near_ties(
+    items: List[Dict[str, Any]],
+    tie_margin: float = 2.0,
+    scope: str = "family_ranking",
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Sort candidates by score descending, treating candidates within `tie_margin` points as tied
+    and breaking ties deterministically (lower level_rank_gap, then program_code alphabetically).
+
+    Returns (ordered_items, near_tie_events).
+    """
+    if len(items) <= 1:
+        return list(items), []
+
+    exact_sorted = sorted(items, key=_tiebreak_key)
+    if tie_margin <= 0:
+        return exact_sorted, []
+
+    ordered: List[Dict[str, Any]] = []
+    near_tie_events: List[Dict[str, Any]] = []
+
+    idx = 0
+    n = len(exact_sorted)
+    while idx < n:
+        anchor_score = float(exact_sorted[idx]["score"])
+        cluster = [exact_sorted[idx]]
+        j = idx + 1
+        while j < n and (anchor_score - float(exact_sorted[j]["score"])) < tie_margin:
+            cluster.append(exact_sorted[j])
+            j += 1
+
+        if len(cluster) > 1:
+            cluster_resolved = sorted(cluster, key=_deterministic_only_key)
+            for pos in range(len(cluster_resolved) - 1):
+                first = cluster_resolved[pos]
+                second = cluster_resolved[pos + 1]
+                event = {
+                    "event": "near_tie",
+                    "scope": scope,
+                    "tie_margin": float(tie_margin),
+                    "first_code": first["program_code"],
+                    "first_family": first["program_family_id"],
+                    "first_score": float(first["score"]),
+                    "second_code": second["program_code"],
+                    "second_family": second["program_family_id"],
+                    "second_score": float(second["score"]),
+                    "score_diff": round(abs(float(first["score"]) - float(second["score"])), 2),
+                    "tiebreak_rule": "lower_level_rank_gap_then_program_code_asc",
+                }
+                near_tie_events.append(event)
+                logger.info(
+                    "near_tie [%s]: %s (%.1f) vs %s (%.1f), diff=%.2f < margin=%.1f -> deterministic order %s before %s",
+                    scope,
+                    first["program_code"],
+                    first["score"],
+                    second["program_code"],
+                    second["score"],
+                    event["score_diff"],
+                    tie_margin,
+                    first["program_code"],
+                    second["program_code"],
+                )
+            ordered.extend(cluster_resolved)
+        else:
+            ordered.extend(cluster)
+        idx = j
+
+    return ordered, near_tie_events
+
+
+def _canonical_family_group_key(item: Dict[str, Any]) -> str:
+    """Group key for near-duplicate CXO role families (e.g. FAM_CTO and FAM_IIM_TRICHY_CTO)."""
+    fam = str(item["program_family_id"]).strip()
+    # Strip known institute prefix inside a family ID (e.g. FAM_IIM_TRICHY_CTO -> FAM_CTO)
+    normalized = re.sub(r"^FAM_(?:IIM|IIT|XLRI|SPJAIN)_[A-Z]+_", "FAM_", fam)
+    return normalized
+
+
+def rerank_candidates(
+    scored_candidates: List[Dict[str, Any]],
+    top_k: int = 3,
+    min_score_threshold: float = 40.0,
+    max_same_track: int = 2,
+    track_caps: Optional[Dict[str, int]] = None,
+    tie_margin: float = 2.0,
+    near_ties_out: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Apply post-scoring re-ranking rules:
+    1. Collapse to one program per program_family_id (and near-duplicate institute-prefixed family,
+       keeping highest score / near-tie winner and attaching sibling institutes as alternatives).
+    2. Drop anything below min_score_threshold.
+    3. Sort with near-tie handling (diff < tie_margin broken by level_rank_gap asc, program_code asc).
+    4. Keep at most `max_same_track` (or per-track cap in `track_caps`) programs of the same
+       career_track in the top `top_k`.
+    """
+    if not scored_candidates:
+        return []
+
+    all_near_ties: List[Dict[str, Any]] = []
+
+    # 1. Group by canonical program family (collapsing exact program_family_id and institute-prefixed duplicates)
+    by_family: Dict[str, List[Dict[str, Any]]] = {}
+    for cand in scored_candidates:
+        fam_key = _canonical_family_group_key(cand)
+        by_family.setdefault(fam_key, []).append(cand)
+
+    family_primaries: List[Dict[str, Any]] = []
+    for fam_key, members in by_family.items():
+        # Within a family, always pick the highest-scoring eligible institute as primary so a
+        # lower-scoring sibling never drags down the family's score in cross-family ranking.
+        members_sorted = sorted(members, key=_tiebreak_key)
+        primary = dict(members_sorted[0])
+        alternatives = [
+            {
+                "program_code": m["program_code"],
+                "program_name": m["program_name"],
+                "institute": m["institute"],
+                "score": m["score"],
+            }
+            for m in members_sorted[1:]
+        ]
+        all_institutes: List[str] = []
+        for m in members_sorted:
+            if m["institute"] not in all_institutes:
+                all_institutes.append(m["institute"])
+        primary["institute_alternatives"] = alternatives
+        primary["all_family_institutes"] = all_institutes
+        primary["program_family_label"] = format_family_label(fam_key)
+        primary["program_family_display"] = (
+            f"{primary['program_family_label']}: {' / '.join(all_institutes)}"
+        )
+        family_primaries.append(primary)
+
+    # 2. Drop below min_score_threshold
+    above_threshold = [
+        p for p in family_primaries if float(p["score"]) >= float(min_score_threshold)
+    ]
+
+    # 3. Deterministic sort across families with near-tie margin
+    ranked_families, ranking_ties = sort_with_near_ties(
+        above_threshold, tie_margin=tie_margin, scope="family_ranking"
+    )
+    all_near_ties.extend(ranking_ties)
+    if near_ties_out is not None:
+        near_ties_out.extend(all_near_ties)
+
+    # 4. Career track diversity cap (at most track_caps[trk] or max_same_track in top_k)
+    caps = track_caps or {}
+    selected: List[Dict[str, Any]] = []
+    track_counts: Dict[str, int] = {}
+    for cand in ranked_families:
+        if len(selected) >= max(1, int(top_k)):
+            break
+        trk = cand["career_track"]
+        trk_limit = min(max_same_track, int(caps.get(trk, max_same_track)))
+        if track_counts.get(trk, 0) >= trk_limit:
+            continue
+        track_counts[trk] = track_counts.get(trk, 0) + 1
+        rec = dict(cand)
+        rec["rank"] = len(selected) + 1
+        selected.append(rec)
+
+    return selected
+
+
+def rank_candidate_programs(
+    student_record: Any,
+    programs_df: pd.DataFrame,
+    top_k: Optional[int] = None,
+    preferred_domain: Optional[str] = None,
+    weights: Optional[Dict[str, float]] = None,
+    min_score_threshold: Optional[float] = None,
+    max_same_track: Optional[int] = None,
+    configs: Optional[Dict[str, Dict[str, Any]]] = None,
+    enable_logging: bool = True,
+    log_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Run full ProgramMatch AI pipeline: derive fields -> eligibility gates -> score -> re-rank -> log."""
+    cfgs = configs or load_all_configs()
+    scoring_cfg = cfgs["weights"].get("scoring", {})
+    eff_top_k = int(top_k if top_k is not None else scoring_cfg.get("top_k", 3))
+    eff_min_score = float(
+        min_score_threshold
+        if min_score_threshold is not None
+        else scoring_cfg.get("min_score_threshold", 40.0)
+    )
+    eff_max_track = int(
+        max_same_track
+        if max_same_track is not None
+        else scoring_cfg.get("max_same_track_in_top_3", 2)
+    )
+    eff_tie_margin = float(scoring_cfg.get("tie_margin", 2.0))
+
+    student_profile = extract_student_profile(student_record, programs_df, configs=cfgs)
+
     warnings_list: List[str] = []
+    data_quality_warnings: List[str] = []
+
     if student_profile.get("current_program") is None:
         curr_code = student_profile.get("current_program_code") or "MISSING"
         warnings_list.append(
-            f"Current programme '{curr_code}' was not found in programs.csv. "
-            "Recommendations are computed from the student's academic and professional profile with reduced data coverage."
+            f"Current programme '{curr_code}' was not found in Programs.csv. "
+            "No assumptions are made about its curriculum."
         )
 
-    if student_profile.get("coverage_ratio", 1.0) < 0.8:
-        missing_str = ", ".join(student_profile.get("missing_fields", []))
-        warnings_list.append(
-            f"Reduced profile data coverage ({int(student_profile['coverage_ratio'] * 100)}% available; "
-            f"missing: {missing_str}). Scores are calculated from available evidence and should be verified by a counsellor."
+    # Apply optional UI domain filter first (without masking gate removals on domain-filtered subset)
+    domain_filtered_df = programs_df.copy()
+    if preferred_domain and preferred_domain.strip() and preferred_domain.strip() != "All Domains":
+        target_dom_lower = preferred_domain.strip().lower()
+
+        def _matches_domain(row: pd.Series) -> bool:
+            raw_dom = str(row.get("domain", "")).strip()
+            if raw_dom.lower() == target_dom_lower:
+                return True
+            dom_items = [d.strip().lower() for d in parse_multi_value_field(raw_dom)]
+            return target_dom_lower in dom_items
+
+        domain_filtered_df = domain_filtered_df[domain_filtered_df.apply(_matches_domain, axis=1)].reset_index(drop=True)
+
+    # Run hard eligibility gates on every program
+    eligible_rows: List[pd.Series] = []
+    gate_removals: Dict[str, List[Dict[str, Any]]] = {}
+
+    for _, row in domain_filtered_df.iterrows():
+        prog_code = standardize_program_code(row.get("program_code")) or "UNKNOWN"
+        is_ok, failures, dq_warns = evaluate_program_eligibility(
+            student_profile, row, configs=cfgs
         )
+        for w in dq_warns:
+            if w not in data_quality_warnings:
+                data_quality_warnings.append(w)
+        if is_ok:
+            eligible_rows.append(row)
+        else:
+            gate_removals[prog_code] = failures
+
+    # Score all eligible candidates
+    scored_eligible: List[Dict[str, Any]] = []
+    for row in eligible_rows:
+        scored = score_candidate_program(
+            student_profile=student_profile,
+            candidate_row=row,
+            weights=weights,
+            configs=cfgs,
+        )
+        scored_eligible.append(scored)
+
+    # Re-rank: family collapse, threshold drop, near-tie deterministic tiebreak, career track cap
+    near_ties: List[Dict[str, Any]] = []
+    top_results = rerank_candidates(
+        scored_candidates=scored_eligible,
+        top_k=eff_top_k,
+        min_score_threshold=eff_min_score,
+        max_same_track=eff_max_track,
+        track_caps=scoring_cfg.get("track_caps"),
+        tie_margin=eff_tie_margin,
+        near_ties_out=near_ties,
+    )
 
     has_goal = bool(student_profile.get("has_goal_text"))
     active_signals_count = int(student_profile.get("active_signals_count", 5 if has_goal else 4))
     signals_summary = str(student_profile.get("signals_summary", f"based on {active_signals_count} signals"))
+    no_strong_match = len(top_results) == 0
 
-    if candidates_df.empty:
+    if no_strong_match:
         warnings_list.append(
-            "No candidate programmes matched the selected domain filter after excluding the student's current programme."
+            "No strong match: no eligible programmes met the eligibility gates and minimum score threshold."
         )
-        return {
-            "student_id": student_profile["student_id"],
-            "current_program_code": student_profile["current_program_code"],
-            "selected_domain": preferred_domain or "All Domains",
-            "data_coverage_ratio": student_profile["coverage_ratio"],
-            "has_goal_text": has_goal,
-            "active_signals_count": active_signals_count,
-            "signals_summary": signals_summary,
-            "warnings": warnings_list,
-            "recommendations": [],
-        }
 
-    scored_candidates: List[Dict[str, Any]] = []
-    for _, cand_row in candidates_df.iterrows():
-        scored = score_candidate_program(
-            student_profile=student_profile,
-            candidate_row=cand_row,
-            weights=weights,
-        )
-        scored_candidates.append(scored)
+    config_versions = get_config_versions()
 
-    # Sort descending by overall_match_score, then level_and_seniority_fit_score, career_track_transition_score, role_and_industry_fit_score
-    scored_candidates.sort(
-        key=lambda item: (
-            item["overall_match_score"],
-            item["level_and_seniority_fit_score"],
-            item["career_track_transition_score"],
-            item["role_and_industry_fit_score"],
-            item["skill_novelty_score"],
-        ),
-        reverse=True,
+    # Structured PII-free logging
+    log_entry = build_recommendation_log_entry(
+        student_id=student_profile["student_id"],
+        config_versions=config_versions,
+        derived_fields=student_profile["derived_fields"],
+        eligible_programs=scored_eligible,
+        top_recommendations=top_results,
+        gate_removals=gate_removals,
+        data_quality_warnings=data_quality_warnings,
+        near_ties=near_ties,
     )
-
-    top_results = scored_candidates[: max(1, int(top_k))]
-    for rank_idx, rec in enumerate(top_results, start=1):
-        rec["rank"] = rank_idx
+    if enable_logging:
+        try:
+            log_recommendation_event(log_entry, log_path=log_path)
+        except Exception as exc:
+            logger.warning("Failed to write recommendation log: %s", exc)
 
     return {
         "student_id": student_profile["student_id"],
         "current_program_code": student_profile["current_program_code"],
         "selected_domain": preferred_domain or "All Domains",
+        "config_versions": config_versions,
+        "derived_fields": student_profile["derived_fields"],
         "data_coverage_ratio": student_profile["coverage_ratio"],
         "has_goal_text": has_goal,
         "active_signals_count": active_signals_count,
         "signals_summary": signals_summary,
-        "weights_used": normalize_weights(weights, has_goal_text=has_goal),
+        "weights_used": normalize_weights(weights, has_goal_text=has_goal, configs=cfgs),
+        "min_score_threshold": eff_min_score,
+        "tie_margin": eff_tie_margin,
+        "near_ties": near_ties,
+        "no_strong_match": no_strong_match,
+        "status": "no_strong_match" if no_strong_match else "ok",
+        "eligible_count": len(scored_eligible),
+        "eligible_programs": scored_eligible,
+        "gate_removals": gate_removals,
+        "data_quality_warnings": data_quality_warnings,
         "warnings": warnings_list,
         "recommendations": top_results,
+        "audit_log_entry": log_entry,
     }
 
 
 class CourseRecommender:
-    """Core recommendation scoring engine."""
+    """Core rule-based recommendation engine."""
 
-    def __init__(self, programs_df: pd.DataFrame, config: Optional[Dict[str, Any]] = None):
+    def __init__(
+        self,
+        programs_df: pd.DataFrame,
+        config: Optional[Dict[str, Any]] = None,
+        enable_logging: bool = True,
+        log_path: Optional[Path] = None,
+    ):
         self.programs_df = programs_df
         self.config = config or RECOMMENDATION_CONFIG
-        self.weights = normalize_weights((self.config or {}).get("weights"))
+        self.configs = load_all_configs()
+        self.weights = (self.config or {}).get("weights")
+        self.enable_logging = enable_logging
+        self.log_path = log_path
 
     def recommend_for_student(
         self,
-        student_record: pd.Series,
+        student_record: Any,
         top_k: Optional[int] = None,
         preferred_domain: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Return the top-K ranked programme recommendations for a student."""
+        """Return 0 to top_k ranked family recommendations for a student."""
         k = top_k if top_k is not None else int(self.config.get("top_k", 3))
-        report = rank_candidate_programs(
+        report = self.evaluate_student_recommendations(
             student_record=student_record,
-            programs_df=self.programs_df,
             top_k=k,
             preferred_domain=preferred_domain,
-            weights=self.weights,
         )
         return report["recommendations"]
 
     def evaluate_student_recommendations(
         self,
-        student_record: pd.Series,
+        student_record: Any,
         top_k: Optional[int] = None,
         preferred_domain: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Return the full recommendation evaluation payload (including coverage warnings and top-K list)."""
+        """Return full recommendation payload including derived fields, gates, warnings, and top-K list."""
         k = top_k if top_k is not None else int(self.config.get("top_k", 3))
+        min_score = self.config.get("min_score_threshold")
+        max_track = self.config.get("max_same_track_in_top_3")
         return rank_candidate_programs(
             student_record=student_record,
             programs_df=self.programs_df,
             top_k=k,
             preferred_domain=preferred_domain,
             weights=self.weights,
+            min_score_threshold=min_score,
+            max_same_track=max_track,
+            configs=self.configs,
+            enable_logging=self.enable_logging,
+            log_path=self.log_path,
         )

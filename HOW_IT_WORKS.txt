@@ -1,123 +1,169 @@
-HOW THIS APP WORKS (SIMPLE GUIDE)
-===================================
+HOW PROGRAMMATCH AI WORKS (SIMPLE NON-TECHNICAL GUIDE)
+========================================================
 
-This app helps academic counsellors find the best "next course" for a student who has finished (or almost finished) their current course.
+ProgramMatch AI helps academic counsellors and sales reps quickly find the best
+"next course" for a student who has finished (or is at least 80% through) their
+current program.
 
-It uses two CSV files in the `data/` folder:
-- `students_data.csv` (or `students.csv`): Information about the students.
-- `programs.csv`: Information about all available courses/programmes.
-
-
-----------------------------------------------------------------------
-PART 1: HOW THE APP WORKS (USER FLOW)
-----------------------------------------------------------------------
-
-1. Start & Load Data
-   When you open the app (`app.py`), it reads the student and course CSV files.
-   It cleans up extra spaces, fixes inconsistent labels (like "In Progress" vs "in_progress"), and checks for any missing data.
-
-2. Filter Eligible Students
-   Not every student is ready for a new course. The app only puts a student in the recommendation list if:
-   - Their status is "completed", OR
-   - Their status is "in_progress" AND they have completed at least 80% of their current course.
-   (Students who have "withdrawn" or are below 80% are excluded.)
-
-3. Screen 1: Dashboard
-   - Shows 4 summary cards at the top (Total Eligible Students, Nearing Completion, Completed, Available Programmes).
-   - Lets you search and filter students.
-   - Lets you pick a student and click "Open Student Profile" to go to Screen 2.
-
-4. Screen 2: Student Recommendation
-   - Shows the selected student's profile (their current course, job title, industry, experience, and degree).
-   - You can click "Generate Recommendations" to see the Top 3 best next courses for that student, along with scores, reasons, and an AI-written counsellor pitch.
+Instead of guessing or recommending more of the same course the student just
+took, the app follows expert counselling rules:
+- Match the student's job function and seniority level.
+- Recommend complementary next steps (for example, AI leaders move into
+  strategy/leadership; HR/Finance/Ops leaders move into executive CXO or
+  AI-for-leaders programs).
+- Never recommend repeats, downgrades, or courses meant for a different career
+  stage.
+- Return "No strong match" when nothing truly fits, instead of forcing bad
+  recommendations.
 
 
 ----------------------------------------------------------------------
-PART 2: HOW IT RECOMMENDS COURSES (STEP-BY-STEP LOGIC)
+1. WHAT DATA THE APP USES
 ----------------------------------------------------------------------
 
-The recommendation engine (`src/recommender.py`) is 100% Python math and rules. It does NOT use AI/LLM to pick or rank courses.
+The app reads only two files in the `data/` folder:
+1. `Programs.csv` (the course catalogue): lists every program's code, name,
+   institute, program family, domain, career track, target job function,
+   level (1 to 5), seniority range (1 to 5), minimum experience years,
+   minimum qualification, skills covered, and duration.
+2. `students_data.csv` (or `students.csv`): lists each student's ID, current
+   program, status (completed, in_progress, or withdrawn), completion %,
+   job title (designation), years of experience, industry, qualification,
+   and an optional goal note typed by the counsellor.
 
-Here is what happens step by step when you click "Generate Recommendations":
-
-Step 1: Remove the Student's Current Course
-   - The app looks at all courses in `programs.csv` and removes the course the student is currently taking (or just finished), so it never recommends the same course again.
-
-Step 2: Score Every Remaining Course (0 to 100 points)
-   The app uses a 5-Factor Scoring System totaling 100 points (while keeping the old 4-factor system commented out in the code for comparison):
-
-   +-------------------------------+--------+---------------------------------------------------------------------+
-   | Factor                        | Points | Logic                                                               |
-   +-------------------------------+--------+---------------------------------------------------------------------+
-   | 1. Level step & seniority fit |   30   | Highest when level_rank is one above the student's highest          |
-   |                               |        | completed level (+1) and seniority is at or just above              |
-   |                               |        | min_seniority_level (or minimum_experience_years).                  |
-   +-------------------------------+--------+---------------------------------------------------------------------+
-   | 2. Career track transition    |   20   | Lookup from a 4x4 track table (Technical, Domain Specialist,        |
-   |                               |        | Business Strategy, Leadership). E.g. Technical -> Leadership        |
-   |                               |        | scores high (95); Technical -> Technical scores low (40).           |
-   +-------------------------------+--------+---------------------------------------------------------------------+
-   | 3. Skill novelty              |   20   | Share of candidate skills_covered that is new to the student.       |
-   +-------------------------------+--------+---------------------------------------------------------------------+
-   | 4. Role and industry fit      |   20   | target_roles and target_industries vs student's designation         |
-   |                               |        | and current/previous industry.                                      |
-   +-------------------------------+--------+---------------------------------------------------------------------+
-   | 5. Goal alignment             |   10   | Only when goal_text exists ("based on 5 signals"); otherwise        |
-   |                               |        | redistributes the 10 points across the 4 factors and shows          |
-   |                               |        | "based on 4 signals" (or "based on N signals").                     |
-   +-------------------------------+--------+---------------------------------------------------------------------+
-   | TOTAL                         |  100   |                                                                     |
-   +-------------------------------+--------+---------------------------------------------------------------------+
-
-   How the Final Recommendation Score is Calculated & Shown on the Screen:
-   - WITH `goal_text` (5 signals active):
-     Final Score = (0.30 * Level & Seniority Fit)
-                 + (0.20 * Career Track Transition)
-                 + (0.20 * Skill Novelty)
-                 + (0.20 * Role & Industry Fit)
-                 + (0.10 * Goal Alignment)
-     Shown in the final recommendation header and cards as: "based on 5 signals" (30% / 20% / 20% / 20% / 10%).
-
-   - WITHOUT `goal_text` (4 signals active — 10 points redistributed over the remaining 90 base points):
-     - Level Step & Seniority Fit: 30 / 90 = 33.3% (up to 33.3 pts)
-     - Career Track Transition:    20 / 90 = 22.2% (up to 22.2 pts)
-     - Skill Novelty:              20 / 90 = 22.2% (up to 22.2 pts)
-     - Role & Industry Fit:        20 / 90 = 22.2% (up to 22.2 pts)
-     - Goal Alignment:             Redistributed (0%)
-     Shown in the final recommendation header and cards as: "based on 4 signals" (or "based on N signals"), along with each factor's raw score out of 100 AND its exact weighted point contribution to the 100-point total.
-
-   (Note: The old 4-factor weights — Current Program Relevance 40%, Professional Relevance 25%, Experience & Qualification Fit 20%, Skill Progression 15% — are preserved as comments in `config.py`, `src/recommender.py`, and `src/ui_components.py`.)
-
-Step 3: Calculate Total Score & Rank
-   - All candidate courses are scored out of 100 and sorted from highest Total Score to lowest.
-
-Step 4: Pick the Top 3
-   - The app picks the Top 3 highest-scoring courses (this number is controlled by `top_k: 3` in `config.py`).
-   - For each of the 3 courses, it also generates plain-English bullet points explaining which factors matched (e.g., "Matches your 8 years of experience", "Builds on your AI background").
+When `Programs.csv` loads, the app automatically checks that all required
+fields are valid (and warns if optional fields like minimum experience are
+blank).
 
 
 ----------------------------------------------------------------------
-PART 3: WHAT IS THE LLM (AI) DOING?
+2. WHICH STUDENTS APPEAR IN THE QUEUE
 ----------------------------------------------------------------------
 
-The LLM (powered by Groq API in `src/ai_explainer.py`) is ONLY used as a writing assistant after the Top 3 courses are already chosen.
+Not every student is ready for a next course. On the Dashboard, the app shows
+only eligible students:
+- Included: students who have "completed" their course (100%), OR are
+  "in_progress" with at least 80% completion.
+- Excluded: "withdrawn" students and anyone below 80% completion.
 
-What the LLM DOES:
-1. Takes the student's non-personal academic/work profile + the Top 3 recommended courses.
-2. Writes a clear, easy-to-read explanation for each of the 3 courses:
-   - Why this programme fits the student
-   - How it helps their learning progression
-   - How it relates to their job and industry
-3. Writes a short "Counsellor Pitch" (a ready-to-use message a counsellor can copy and send/say to the student).
 
-What the LLM DOES NOT DO:
-- It does NOT choose the courses.
-- It does NOT calculate or change any scores.
-- It does NOT change the ranking order (1st, 2nd, 3rd).
-- It does NOT invent new courses or fake details.
+----------------------------------------------------------------------
+3. STEP-BY-STEP: HOW THE APP PICKS THE TOP 3 PROGRAMS
+----------------------------------------------------------------------
 
-Privacy Protection:
-Before sending anything to the LLM, the app strips out all personal information (PII). It NEVER sends student IDs, names, emails, phone numbers, addresses, or dates of birth. It only sends safe fields like job title, industry, years of experience, degree, and current course.
+All filtering, scoring, and ranking is done by clear, repeatable rules in
+Python (configured in the `config/` folder). No AI/LLM is used to pick or rank
+courses.
 
-Fallback:
-If the Groq API key is missing or the API fails, the app still works! It simply falls back to showing the Python-generated reasons without the AI-written pitch.
+STEP A: Understand the Student's Profile
+From the student's job title, experience, and current course, the app figures
+out:
+1. Job Function: maps the job title to Technology, HR, Finance, Operations,
+   Project Management, General Management, or Unknown.
+2. Seniority Level (1 to 5):
+   - Level 1: Engineer / Analyst / Graduate
+   - Level 2: Senior / Lead / Architect
+   - Level 3: Manager / Senior Manager
+   - Level 4: Head / Director / VP / General Manager
+   - Level 5: CXO / CEO / CTO / CFO / COO / CHRO / MD / Founder
+   - Experience caps: under 4 years of experience is capped at Level 2;
+     under 8 years is capped at Level 3.
+   - Experience floor: if someone has 10+ years of experience but a Level 1
+     or 2 title, seniority is bumped to Level 3 (marked as low confidence).
+3. Highest Completed Level (1 to 5): taken from their completed program (or
+   in-progress program at 80%+).
+4. Known Background: the domains, career tracks, and skills they already
+   covered (ignoring generic "Tools:" lists).
+
+STEP B: Remove Unsuitable Courses (5 Eligibility Gates)
+Before scoring anything, the app removes programs that fail any of these
+hard rules:
+1. No Repeats: removes the student's current/completed program, any program in
+   the same program family, and same-level/lower repeats in the same
+   technical or specialist domain.
+2. No Big Step Backwards in the Same Function: if a program is in the same
+   job function as the student, it is blocked if its level is 2 or more levels
+   below what the student already completed (a 1-level tolerance is allowed).
+   Courses in a different function are never blocked here because cross-
+   functional complements are encouraged.
+3. Seniority Band Check: the student's seniority level must fall inside the
+   program's minimum and maximum seniority band (for example, Level 5 C-suite
+   leaders are excluded from programs capped at Level 4).
+4. Experience Check: the student must meet the program's minimum experience
+   years. Also, anyone with under 5 years of experience is blocked from
+   executive programs (Level 3+ or minimum seniority 3+).
+5. Education Check: the student's qualification (1 Diploma, 2 Graduate,
+   3 Postgraduate, 4 Doctorate) must meet the program's minimum requirement
+   (skipped with a warning if blank).
+
+STEP C: Score Every Remaining Program (Out of 100 Points)
+Every program that passes the 5 gates is scored across 5 factors:
+
+1. Function Fit (30 points)
+   - Same job function as the student: full points (100%)
+   - General Management program: high fit (80%)
+   - AI / Technology program for a non-tech leader: complementary fit (60%)
+   - Unknown student function: neutral (50%)
+   - Unrelated specialist function: low (10%)
+
+2. Complement & Novelty (25 points)
+   - Rewards moving into a complementary career track (for example,
+     Technical -> Leadership or Business Strategy, or Domain Specialist /
+     Leadership -> Technical AI).
+   - Scores 0 if it is the same track and same domain.
+   - Subtracts a penalty if the program's skills overlap heavily with skills
+     the student already learned.
+
+3. Seniority & Experience Fit (20 points)
+   - Full points when the student fits comfortably inside the program's
+     seniority and experience range.
+   - Slightly reduced if the student sits at the very top edge of the band or
+     has far more experience than the program's minimum.
+
+4. Level Step (15 points)
+   - Full points when the program is 1 level above the student's highest
+     completed level (+1).
+   - 75% for +2 levels, 50% for the same level or a cross-function
+     complement, and lower for large jumps.
+
+5. Goal & Industry (10 points)
+   - Matches keywords from the counsellor's optional `goal_text` against the
+     program's skills, domain, and target roles, plus a minor industry check.
+   - If `goal_text` is blank, these 10 points are shared proportionally across
+     the first 4 factors (and the screen shows "based on 4 signals" instead of
+     "based on 5 signals").
+
+STEP D: Clean Up & Pick the Top 3
+After scoring, the app applies 4 final rules:
+1. Group by Program Family: if multiple institutes offer the same program
+   family (for example, CHRO at IIM Lucknow, IIM Ranchi, and IIM
+   Visakhapatnam), it keeps the highest-scoring one as the main pick and
+   lists the other institutes as alternatives.
+2. Minimum Score Cutoff (40 points): any program scoring below 40/100 is
+   dropped. If nothing passes, the app shows "No strong match" (0 results)
+   instead of forcing weak suggestions.
+3. Near-Tie Rule (2-point margin): if two programs are less than 2 points
+   apart, they are treated as a tie and ordered consistently (smaller level
+   gap first, then alphabetically by program code).
+4. Variety Cap: at most 2 programs from the same career track (and at most 1
+   technical AI program) can appear in the Top 3.
+
+
+----------------------------------------------------------------------
+4. EXPLANATIONS, AI WORDING & PRIVACY
+----------------------------------------------------------------------
+
+- Factual Reasons Only: Every recommendation includes a score breakdown and
+  reasons built strictly from factual templates (for example: "Moves from
+  technical to leadership. Student seniority is 4; program needs 4 to 5.
+  14 of 16 skills are new.").
+- Optional AI Wording (`src/ai_explainer.py`): If a Groq API key is set in
+  `.env`, the AI only rephrases those template reasons into natural sentences
+  and a "Suggested Counsellor Pitch" with a Copy button. It can never change
+  rankings, alter scores, or invent facts. If no API key is set, the app
+  shows clean built-in text automatically.
+- Privacy & Audit Logs: Personal details (like names, emails, or phone
+  numbers) are never sent to the AI. Every recommendation run is saved to
+  `logs/recommendations.jsonl` using only the student ID (never plaintext
+  emails), timestamp, config versions, derived fields, gate removals,
+  near-ties, eligible scores, and the Top 3 shown.

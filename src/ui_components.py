@@ -588,41 +588,37 @@ def render_recommendation_results(
                         on_retry_ai()
 
     if not recommendations:
-        st.info("No suitable candidate programmes found for the selected filter criteria.")
+        st.info(
+            "**No strong match.** No programmes passed all eligibility gates and the minimum score "
+            f"threshold ({float(evaluation_payload.get('min_score_threshold', 40.0)):.0f}/100) for this student profile."
+        )
         return
 
-    # Old caption (commented out for comparison):
-    # st.caption(
-    #     "Scores represent **programme relevance out of 100** based on weighted alignment "
-    #     "(Current Programme Relevance 40%, Professional Relevance 25%, Experience & Qualification Fit 20%, "
-    #     "Skill Progression 15%) — not probabilities of enrolment or career outcome."
-    # )
+    weights_used = evaluation_payload.get("weights_used", {})
+    eff_w_fn = float(weights_used.get("function_fit", 30.0 if has_goal_text else round(30.0 / 0.90, 1)))
+    eff_w_comp = float(weights_used.get("complement_and_novelty", 25.0 if has_goal_text else round(25.0 / 0.90, 1)))
+    eff_w_sen = float(weights_used.get("seniority_and_experience", 20.0 if has_goal_text else round(20.0 / 0.90, 1)))
+    eff_w_lvl = float(weights_used.get("level_step", 15.0 if has_goal_text else round(15.0 / 0.90, 1)))
+    eff_w_gol = float(weights_used.get("goal_and_industry", 10.0 if has_goal_text else 0.0))
 
     if has_goal_text:
         weights_table_note = (
             "All <strong>5 signals</strong> are active (<code>goal_text</code> provided) &mdash; "
-            "<strong>Total = 100 points</strong> (30 + 20 + 20 + 20 + 10)."
+            "<strong>Total = 100 points</strong> (30 + 25 + 20 + 15 + 10)."
         )
-        eff_w_lvl, eff_w_trk, eff_w_nov, eff_w_rol, eff_w_gol = 30.0, 20.0, 20.0, 20.0, 10.0
     else:
         weights_table_note = (
             f"Evaluated <strong>{signals_summary}</strong> (<code>goal_text</code> not provided) &mdash; "
-            "Goal Alignment's <strong>10 points</strong> are redistributed proportionally across the 4 active factors "
-            "(<strong>33.3 pts</strong>, <strong>22.2 pts</strong>, <strong>22.2 pts</strong>, <strong>22.2 pts</strong> = <strong>100 points total</strong>)."
-        )
-        eff_w_lvl, eff_w_trk, eff_w_nov, eff_w_rol, eff_w_gol = (
-            round(30.0 / 0.90, 1),
-            round(20.0 / 0.90, 1),
-            round(20.0 / 0.90, 1),
-            round(20.0 / 0.90, 1),
-            0.0,
+            "Goal &amp; Industry's <strong>10 points</strong> are redistributed proportionally across the 4 active factors "
+            f"(<strong>{eff_w_fn:.1f}</strong>, <strong>{eff_w_comp:.1f}</strong>, "
+            f"<strong>{eff_w_sen:.1f}</strong>, <strong>{eff_w_lvl:.1f}</strong> = <strong>100 points total</strong>)."
         )
 
     st.markdown(
         f"""<div class="section-card" style="margin-bottom: 1rem; padding: 0.9rem 1.1rem; background: #F8FAFC;">
 <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.55rem;">
 <div style="font-weight: 700; font-size: 0.9rem; color: #0F172A;">
-How Recommendations Are Scored &mdash; 5-Factor Weighting Model (100 Points Total)
+How Recommendations Are Scored &mdash; ProgramMatch AI 5-Factor Model (100 Points Total)
 </div>
 <span class="section-badge">{signals_summary.capitalize()}</span>
 </div>
@@ -631,29 +627,29 @@ How Recommendations Are Scored &mdash; 5-Factor Weighting Model (100 Points Tota
 </div>
 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.55rem; font-size: 0.78rem;">
 <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; padding: 0.55rem 0.65rem;">
-<div style="font-weight: 700; color: #0F172A;">1. Level Step &amp; Seniority Fit</div>
-<div style="color: #B91C1C; font-weight: 600; margin: 0.15rem 0;">Base: 30 pts &bull; Active: {eff_w_lvl:.1f} pts ({eff_w_lvl:.1f}%)</div>
-<div style="color: #64748B;">Highest when <code>level_rank</code> is +1 above completed level and seniority is at/just above <code>min_seniority_level</code>.</div>
+<div style="font-weight: 700; color: #0F172A;">1. Function Fit</div>
+<div style="color: #B91C1C; font-weight: 600; margin: 0.15rem 0;">Base: 30 pts &bull; Active: {eff_w_fn:.1f} pts</div>
+<div style="color: #64748B;">Matches derived student function against programme <code>target_function</code>.</div>
 </div>
 <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; padding: 0.55rem 0.65rem;">
-<div style="font-weight: 700; color: #0F172A;">2. Career Track Transition</div>
-<div style="color: #B91C1C; font-weight: 600; margin: 0.15rem 0;">Base: 20 pts &bull; Active: {eff_w_trk:.1f} pts ({eff_w_trk:.1f}%)</div>
-<div style="color: #64748B;">4&times;4 track lookup (e.g. Technical &rarr; Leadership scores high; Technical &rarr; Technical scores low).</div>
+<div style="font-weight: 700; color: #0F172A;">2. Complement &amp; Novelty</div>
+<div style="color: #B91C1C; font-weight: 600; margin: 0.15rem 0;">Base: 25 pts &bull; Active: {eff_w_comp:.1f} pts</div>
+<div style="color: #64748B;">Career track complement table minus skill overlap penalty.</div>
 </div>
 <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; padding: 0.55rem 0.65rem;">
-<div style="font-weight: 700; color: #0F172A;">3. Skill Novelty</div>
-<div style="color: #B91C1C; font-weight: 600; margin: 0.15rem 0;">Base: 20 pts &bull; Active: {eff_w_nov:.1f} pts ({eff_w_nov:.1f}%)</div>
-<div style="color: #64748B;">Share of candidate <code>skills_covered</code> that is new to the student.</div>
+<div style="font-weight: 700; color: #0F172A;">3. Seniority &amp; Experience</div>
+<div style="color: #B91C1C; font-weight: 600; margin: 0.15rem 0;">Base: 20 pts &bull; Active: {eff_w_sen:.1f} pts</div>
+<div style="color: #64748B;">Fits seniority band <code>[min, max]</code> and experience floor without over-qualification.</div>
 </div>
 <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; padding: 0.55rem 0.65rem;">
-<div style="font-weight: 700; color: #0F172A;">4. Role &amp; Industry Fit</div>
-<div style="color: #B91C1C; font-weight: 600; margin: 0.15rem 0;">Base: 20 pts &bull; Active: {eff_w_rol:.1f} pts ({eff_w_rol:.1f}%)</div>
-<div style="color: #64748B;">Matches <code>target_roles</code> and <code>target_industries</code> vs student designation &amp; industry.</div>
+<div style="font-weight: 700; color: #0F172A;">4. Level Step</div>
+<div style="color: #B91C1C; font-weight: 600; margin: 0.15rem 0;">Base: 15 pts &bull; Active: {eff_w_lvl:.1f} pts</div>
+<div style="color: #64748B;">Full points for +1 above completed level; neutral 0.5 for cross-function complements.</div>
 </div>
 <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; padding: 0.55rem 0.65rem;">
-<div style="font-weight: 700; color: #0F172A;">5. Goal Alignment</div>
-<div style="color: #B91C1C; font-weight: 600; margin: 0.15rem 0;">Base: 10 pts &bull; Active: {eff_w_gol:.1f} pts ({'10.0%' if has_goal_text else 'Redistributed'})</div>
-<div style="color: #64748B;">Scored when <code>goal_text</code> exists; otherwise redistributed and shown as &ldquo;{signals_summary}&rdquo;.</div>
+<div style="font-weight: 700; color: #0F172A;">5. Goal &amp; Industry</div>
+<div style="color: #B91C1C; font-weight: 600; margin: 0.15rem 0;">Base: 10 pts &bull; Active: {eff_w_gol:.1f} pts ({'Active' if has_goal_text else 'Redistributed'})</div>
+<div style="color: #64748B;">Matches <code>goal_text</code> + industry tiebreak; redistributed when empty.</div>
 </div>
 </div>
 </div>""",
@@ -675,57 +671,52 @@ How Recommendations Are Scored &mdash; 5-Factor Weighting Model (100 Points Tota
         institute = html.escape(str(rec.get("institute", "Not Specified")))
         card_signals_label = html.escape(str(rec.get("signals_summary", signals_summary)))
 
-        overall = float(rec.get("overall_match_score", 0.0))
+        overall = float(rec.get("score", rec.get("overall_match_score", 0.0)))
+        family_display = html.escape(str(rec.get("program_family_display") or f"{prog_name} ({prog_code})"))
+        alt_institutes = [
+            html.escape(str(a.get("institute", "")))
+            for a in rec.get("institute_alternatives", [])
+            if isinstance(a, dict) and a.get("institute")
+        ]
+        institutes_line = institute + (f" (Alternatives: {', '.join(alt_institutes)})" if alt_institutes else "")
 
-        # Old 4-factor score variables (commented out):
-        # c_score = float(rec.get("current_program_relevance_score", 0.0))
-        # p_score = float(rec.get("professional_relevance_score", 0.0))
-        # e_score = float(rec.get("experience_qualification_score", 0.0))
-        # s_score = float(rec.get("skill_progression_score", 0.0))
-
-        # New 5-factor score variables:
-        lvl_score = float(rec.get("level_and_seniority_fit_score", rec.get("experience_qualification_score", 0.0)))
-        trk_score = float(rec.get("career_track_transition_score", rec.get("current_program_relevance_score", 0.0)))
-        nov_score = float(rec.get("skill_novelty_score", rec.get("skill_progression_score", 0.0)))
-        rol_score = float(rec.get("role_and_industry_fit_score", rec.get("professional_relevance_score", 0.0)))
-        gol_score = rec.get("goal_alignment_score")
+        fb = rec.get("factor_breakdown", {})
+        fn_score = float(rec.get("function_fit_score", 0.0))
+        comp_score = float(rec.get("complement_and_novelty_score", 0.0))
+        sen_score = float(rec.get("seniority_and_experience_score", 0.0))
+        lvl_score = float(rec.get("level_step_score", 0.0))
+        gol_score = rec.get("goal_and_industry_score")
         rec_has_goal = gol_score is not None
 
+        fn_max_pts = float(fb.get("function_fit", {}).get("active_weight", eff_w_fn))
+        comp_max_pts = float(fb.get("complement_and_novelty", {}).get("active_weight", eff_w_comp))
+        sen_max_pts = float(fb.get("seniority_and_experience", {}).get("active_weight", eff_w_sen))
+        lvl_max_pts = float(fb.get("level_step", {}).get("active_weight", eff_w_lvl))
+
+        fn_contrib = float(fb.get("function_fit", {}).get("points", fn_score * fn_max_pts / 100.0))
+        comp_contrib = float(fb.get("complement_and_novelty", {}).get("points", comp_score * comp_max_pts / 100.0))
+        sen_contrib = float(fb.get("seniority_and_experience", {}).get("points", sen_score * sen_max_pts / 100.0))
+        lvl_contrib = float(fb.get("level_step", {}).get("points", lvl_score * lvl_max_pts / 100.0))
+
+        w_fn_label = f"{fn_max_pts:.1f} pts"
+        w_comp_label = f"{comp_max_pts:.1f} pts"
+        w_sen_label = f"{sen_max_pts:.1f} pts"
+        w_lvl_label = f"{lvl_max_pts:.1f} pts"
+
         if rec_has_goal:
-            w_lvl_label = "30 pts (30%)"
-            w_trk_label = "20 pts (20%)"
-            w_nov_label = "20 pts (20%)"
-            w_rol_label = "20 pts (20%)"
-            lvl_contrib = lvl_score * 0.30
-            trk_contrib = trk_score * 0.20
-            nov_contrib = nov_score * 0.20
-            rol_contrib = rol_score * 0.20
-            gol_contrib = float(gol_score) * 0.10
-            lvl_max_pts, trk_max_pts, nov_max_pts, rol_max_pts = 30.0, 20.0, 20.0, 20.0
+            gol_contrib = float(fb.get("goal_and_industry", {}).get("points", float(gol_score) * 0.10))
             goal_subcard_html = (
                 '<div class="score-subcard">'
-                '<div class="score-subcard-label">5. Goal Alignment &mdash; 10 pts (10%)</div>'
+                '<div class="score-subcard-label">5. Goal &amp; Industry &mdash; 10.0 pts</div>'
                 f'<div class="score-subcard-val">{float(gol_score):.1f} / 100 '
                 f'<span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({gol_contrib:.1f} / 10.0 pts)</span></div>'
                 f'<div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, float(gol_score)))}%;"></div></div>'
                 '</div>'
             )
         else:
-            w_lvl_label = "30 pts &rarr; 33.3%"
-            w_trk_label = "20 pts &rarr; 22.2%"
-            w_nov_label = "20 pts &rarr; 22.2%"
-            w_rol_label = "20 pts &rarr; 22.2%"
-            lvl_max_pts = 30.0 / 0.90
-            trk_max_pts = 20.0 / 0.90
-            nov_max_pts = 20.0 / 0.90
-            rol_max_pts = 20.0 / 0.90
-            lvl_contrib = lvl_score * (30.0 / 90.0)
-            trk_contrib = trk_score * (20.0 / 90.0)
-            nov_contrib = nov_score * (20.0 / 90.0)
-            rol_contrib = rol_score * (20.0 / 90.0)
             goal_subcard_html = (
                 '<div class="score-subcard" style="background: #F8FAFC; border: 1px dashed #CBD5E1;">'
-                '<div class="score-subcard-label">5. Goal Alignment &mdash; 10 pts (Redistributed)</div>'
+                '<div class="score-subcard-label">5. Goal &amp; Industry &mdash; 10 pts (Redistributed)</div>'
                 f'<div class="score-subcard-val" style="font-size: 0.85rem; color: #475569;">Redistributed ({card_signals_label})</div>'
                 '<div class="score-bar-track"><div class="score-bar-fill" style="width: 0%;"></div></div>'
                 '</div>'
@@ -779,9 +770,10 @@ How Recommendations Are Scored &mdash; 5-Factor Weighting Model (100 Points Tota
 <div class="rec-card-header">
 <div>
 <div>{rank_badges_html}</div>
-<h3 class="rec-prog-title">{prog_name} <span style="font-weight: 500; color: #64748B;">({prog_code})</span></h3>
+<h3 class="rec-prog-title">{family_display} <span style="font-weight: 500; color: #64748B;">({prog_code})</span></h3>
 <p class="rec-prog-domain">
-<strong>Institute:</strong> {institute} &nbsp;&bull;&nbsp;
+<strong>Primary:</strong> {prog_name} &nbsp;&bull;&nbsp;
+<strong>Institutes:</strong> {institutes_line} &nbsp;&bull;&nbsp;
 <strong>Domain:</strong> {domain} &nbsp;&bull;&nbsp;
 <strong>Track &amp; Level:</strong> {level} &nbsp;&bull;&nbsp;
 <strong>Duration:</strong> {duration}
@@ -794,24 +786,24 @@ How Recommendations Are Scored &mdash; 5-Factor Weighting Model (100 Points Tota
 </div>
 <div class="score-breakdown-grid">
 <div class="score-subcard">
-<div class="score-subcard-label">1. Level Step &amp; Seniority Fit &mdash; {w_lvl_label}</div>
+<div class="score-subcard-label">1. Function Fit &mdash; {w_fn_label}</div>
+<div class="score-subcard-val">{fn_score:.1f} / 100 <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({fn_contrib:.1f} / {fn_max_pts:.1f} pts)</span></div>
+<div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, fn_score))}%;"></div></div>
+</div>
+<div class="score-subcard">
+<div class="score-subcard-label">2. Complement &amp; Novelty &mdash; {w_comp_label}</div>
+<div class="score-subcard-val">{comp_score:.1f} / 100 <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({comp_contrib:.1f} / {comp_max_pts:.1f} pts)</span></div>
+<div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, comp_score))}%;"></div></div>
+</div>
+<div class="score-subcard">
+<div class="score-subcard-label">3. Seniority &amp; Experience &mdash; {w_sen_label}</div>
+<div class="score-subcard-val">{sen_score:.1f} / 100 <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({sen_contrib:.1f} / {sen_max_pts:.1f} pts)</span></div>
+<div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, sen_score))}%;"></div></div>
+</div>
+<div class="score-subcard">
+<div class="score-subcard-label">4. Level Step &mdash; {w_lvl_label}</div>
 <div class="score-subcard-val">{lvl_score:.1f} / 100 <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({lvl_contrib:.1f} / {lvl_max_pts:.1f} pts)</span></div>
 <div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, lvl_score))}%;"></div></div>
-</div>
-<div class="score-subcard">
-<div class="score-subcard-label">2. Career Track Transition &mdash; {w_trk_label}</div>
-<div class="score-subcard-val">{trk_score:.1f} / 100 <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({trk_contrib:.1f} / {trk_max_pts:.1f} pts)</span></div>
-<div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, trk_score))}%;"></div></div>
-</div>
-<div class="score-subcard">
-<div class="score-subcard-label">3. Skill Novelty &mdash; {w_nov_label}</div>
-<div class="score-subcard-val">{nov_score:.1f} / 100 <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({nov_contrib:.1f} / {nov_max_pts:.1f} pts)</span></div>
-<div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, nov_score))}%;"></div></div>
-</div>
-<div class="score-subcard">
-<div class="score-subcard-label">4. Role &amp; Industry Fit &mdash; {w_rol_label}</div>
-<div class="score-subcard-val">{rol_score:.1f} / 100 <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({rol_contrib:.1f} / {rol_max_pts:.1f} pts)</span></div>
-<div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, rol_score))}%;"></div></div>
 </div>
 {goal_subcard_html}
 </div>

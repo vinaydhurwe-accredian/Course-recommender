@@ -1,0 +1,312 @@
+version: "2.0.0"
+
+# Fixed priority order when multiple function keywords match a designation
+function_priority:
+  - hr
+  - finance
+  - operations
+  - project_mgmt
+  - technology
+  - general_mgmt
+
+function_keywords:
+  hr:
+    - chro
+    - chief human resources
+    - chief human resource
+    - human resources
+    - human resource
+    - hrbp
+    - people & culture
+    - people and culture
+    - talent management
+    - talent acquisition
+    - learning & development
+    - learning and development
+    - l&d
+    - workforce
+    - hr
+  finance:
+    - cfo
+    - chief financial
+    - financial controller
+    - finance
+    - financial
+    - controller
+    - fp&a
+    - treasury
+    - chartered accountant
+    - accounting
+    - audit
+  operations:
+    - coo
+    - chief operating
+    - operations
+    - supply chain
+    - logistics
+    - manufacturing
+    - procurement
+    - plant head
+    - plant manager
+  project_mgmt:
+    - project management office
+    - pmo
+    - project management
+    - program management
+    - programme management
+    - project manager
+    - program manager
+    - programme manager
+    - project director
+    - scrum master
+    - agile coach
+    - delivery manager
+  technology:
+    - cto
+    - cio
+    - cdaio
+    - cdo
+    - chief technology
+    - chief digital
+    - chief data
+    - chief information
+    - chief ai
+    - artificial intelligence
+    - generative ai
+    - data science
+    - data scientist
+    - data & analytics
+    - data and analytics
+    - business intelligence
+    - machine learning
+    - software
+    - engineering
+    - engineer
+    - developer
+    - architect
+    - technology
+    - digital
+    - analytics
+    - cloud
+    - cybersecurity
+    - it head
+    - it
+    - ai
+  general_mgmt:
+    - ceo
+    - chief executive
+    - managing director
+    - founder
+    - co-founder
+    - general manager
+    - business unit head
+    - regional business head
+    - business head
+    - business transformation
+    - corporate strategy
+    - business strategy
+    - strategy leader
+    - strategy
+    - management consultant
+    - innovation
+    - senior vice president
+    - executive vice president
+    - vice president
+    - svp
+    - evp
+    - avp
+    - vp
+    - product manager
+    - general management
+
+# Seniority levels (1-5). Evaluated using phrase precedence (highest matched tier wins,
+# while compound exceptions like 'vice president', 'financial controller', and 'business partner'
+# are classified explicitly before broader keywords).
+seniority_rules:
+  explicit_phrases:
+    - phrase: managing director
+      level: 5
+    - phrase: chief executive
+      level: 5
+    - phrase: chief technology
+      level: 5
+    - phrase: chief financial officer
+      level: 5
+    - phrase: chief operating
+      level: 5
+    - phrase: chief human resources
+      level: 5
+    - phrase: chief human resource
+      level: 5
+    - phrase: chief data
+      level: 5
+    - phrase: chief digital
+      level: 5
+    - phrase: chief information
+      level: 5
+    - phrase: chief ai
+      level: 5
+    - phrase: financial controller
+      level: 4
+    - phrase: senior vice president
+      level: 4
+    - phrase: executive vice president
+      level: 4
+    - phrase: assistant vice president
+      level: 4
+    - phrase: associate vice president
+      level: 4
+    - phrase: vice president
+      level: 4
+    - phrase: general manager
+      level: 4
+    - phrase: managing partner
+      level: 4
+    - phrase: senior partner
+      level: 4
+    - phrase: group strategy leader
+      level: 4
+    - phrase: senior hr business partner
+      level: 3
+    - phrase: senior business partner
+      level: 3
+    - phrase: business partner
+      level: 2
+    - phrase: senior project manager
+      level: 3
+    - phrase: senior manager
+      level: 3
+    - phrase: management consultant
+      level: 3
+    - phrase: recent graduate
+      level: 1
+    - phrase: graduate trainee
+      level: 1
+  level_keywords:
+    "5":
+      - cxo
+      - ceo
+      - cto
+      - cfo
+      - coo
+      - chro
+      - cio
+      - cdo
+      - cdaio
+      - cmo
+      - cso
+      - cbo
+      - cro
+      - cpo
+      - md
+      - founder
+      - co-founder
+      - president
+    "4":
+      - head
+      - director
+      - vp
+      - svp
+      - evp
+      - avp
+      - gm
+      - controller
+      - strategy leader
+    "3":
+      - manager
+      - principal
+      - consultant
+    "2":
+      - senior
+      - lead
+      - architect
+      - specialist
+    "1":
+      - engineer
+      - analyst
+      - developer
+      - scientist
+      - associate
+      - executive
+      - intern
+      - trainee
+      - graduate
+
+# Experience caps applied to seniority_level (take lower of title level and experience cap)
+experience_caps:
+  - max_experience_exclusive: 4.0
+    max_seniority_level: 2
+  - max_experience_exclusive: 8.0
+    max_seniority_level: 3
+
+# Experience floor promotion: if experience_years >= 10 and designation-derived level <= 2,
+# promote seniority_level to 3 and mark seniority_confidence=low.
+seniority_experience_floor:
+  min_experience_years: 10.0
+  max_title_level: 2
+  promoted_seniority_level: 3
+
+# Ordinal mapping for qualifications (1 Diploma, 2 Graduate, 3 Postgraduate, 4 Doctorate)
+qualification_ordinals:
+  "4":
+    - doctorate
+    - doctoral
+    - phd
+    - ph.d
+    - d.phil
+    - dba
+  "3":
+    - postgraduate
+    - post graduate
+    - post-graduate
+    - masters
+    - master
+    - mba
+    - pgdm
+    - pgp
+    - pg diploma
+    - m.tech
+    - mtech
+    - m.sc
+    - msc
+    - m.s
+    - ms
+    - m.e
+    - mca
+    - m.com
+    - mcom
+    - ma
+    - m.a
+    - llm
+    - chartered accountant
+    - ca
+    - cpa
+    - cfa
+    - icwa
+    - cma
+  "2":
+    - graduate
+    - graduation
+    - bachelor
+    - bachelors
+    - b.tech
+    - btech
+    - b.e
+    - be
+    - b.sc
+    - bsc
+    - b.s
+    - bs
+    - b.com
+    - bcom
+    - bba
+    - bca
+    - ba
+    - b.a
+    - llb
+    - mbbs
+    - 10+2+3
+  "1":
+    - diploma
+    - polytechnic
+    - associate degree

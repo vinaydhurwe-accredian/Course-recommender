@@ -1,0 +1,52 @@
+version: "2.0.0"
+
+scoring:
+  weights:
+    function_fit: 30
+    complement_and_novelty: 25
+    seniority_and_experience: 20
+    level_step: 15
+    goal_and_industry: 10
+  min_score_threshold: 40.0
+  tie_margin: 2.0
+  top_k: 3
+  max_same_track_in_top_3: 2
+  track_caps:
+    technical: 1
+    leadership: 2
+    business_strategy: 2
+    domain_specialist: 2
+  in_progress_completed_pct: 80.0
+
+gates:
+  downgrade_tolerance: 1
+
+experience_floor:
+  min_years_for_executive: 5.0
+  executive_min_level_rank: 3
+  executive_min_seniority_level: 3
+
+seniority_and_experience_params:
+  top_of_wide_band_penalty: 0.15
+  top_of_narrow_band_penalty: 0.08
+  wide_band_min_span: 2
+  over_experience_grace_years: 10.0
+  over_experience_penalty_per_year: 0.025
+  over_experience_max_penalty: 0.25
+  missing_min_exp_factor: 0.75
+  min_factor_floor: 0.30
+
+level_step_scores:
+  step_plus_one: 1.0
+  step_plus_two: 0.75
+  step_equal: 0.5
+  step_large_jump: 0.1
+  different_function_complement: 0.5
+  unknown_completed_level: 0.5
+
+goal_and_industry_params:
+  goal_subweight: 0.85
+  industry_subweight: 0.15
+  industry_exact_match: 1.0
+  industry_neutral: 0.5
+  industry_mismatch: 0.2

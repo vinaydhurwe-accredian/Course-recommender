@@ -24,7 +24,7 @@ class TestAIExplainer(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.programs_df = load_programs_data(clean=True)
         cls.students_df = load_students_data(clean=True)
-        cls.recommender = CourseRecommender(cls.programs_df)
+        cls.recommender = CourseRecommender(cls.programs_df, enable_logging=False)
 
     def test_privacy_sanitization_strips_all_pii_and_identifiers(self) -> None:
         """Verify that student_id, names, emails, phones, and sensitive demographics are never included."""
@@ -110,9 +110,10 @@ class TestAIExplainer(unittest.TestCase):
 
     def test_successful_structured_explanation_generation_and_no_invented_programs(self) -> None:
         """Verify all 5 required sections are returned per recommended programme and invented codes are ignored."""
-        student_row = self.students_df.iloc[0]
+        student_row = self.students_df[self.students_df["student_id"] == "STU014"].iloc[0]
         recs = self.recommender.recommend_for_student(student_row, top_k=3)
         rec_codes = [r["program_code"] for r in recs]
+        self.assertEqual(len(rec_codes), 3)
 
         mock_response_payload = {
             "explanations": [
