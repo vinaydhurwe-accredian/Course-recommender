@@ -1,0 +1,16 @@
+# Commands to push all files (including CSV files) to GitHub
+
+# 1. Navigate to the project directory
+cd "/Volumes/Main Drive/Projects/Office projects/course-recommendation-app"
+
+# 2. Check current git status
+git status
+
+# 3. Stage all files (including updated CSV files in data/)
+git add -A
+
+# 4. Commit the staged changes (skip if already committed)
+git commit -m "Update Programs.csv and project files"
+
+# 5. Push to GitHub (main branch)
+git push origin main
