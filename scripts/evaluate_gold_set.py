@@ -50,12 +50,7 @@ NO_MATCH_PHRASES = (
 )
 
 # Out-of-catalogue program markers that do not map to any catalogue program_family_id
-OUT_OF_CATALOGUE_PATTERNS = (
-    r"\biims\s+sla&i\b",
-    r"\biitm\s+tl&i\b",
-    r"\btechnology\s+leadership\s*&\s*innovation\s+iit\s+madras\b",
-    r"\biit\s+madras\s+pravartak\b",
-)
+OUT_OF_CATALOGUE_PATTERNS: Tuple[str, ...] = ()
 
 # Generic pattern matching to resolve free-text expert picks in raw spreadsheets to catalogue family IDs
 RAW_EXPERT_FAMILY_PATTERNS: List[Tuple[str, str]] = [
@@ -64,10 +59,12 @@ RAW_EXPERT_FAMILY_PATTERNS: List[Tuple[str, str]] = [
     (r"\bcfo\b", "FAM_CFO"),
     (r"\bcoo\b|\biim-kashipur-coo\b|\biimk\s+coo\b", "FAM_COO"),
     (r"\bcto\b|\biim-trichy-cto\b|\biimv-cto\b", "FAM_CTO"),
+    (r"\biitm\s+tl&i\b|\beptli\b|technology\s+leadership\s*&\s*innovation|iit\s+madras\s+pravartak", "FAM_TLI"),
+    (r"\bfbm\b|family\s+business\s+management", "FAM_FBM"),
     (r"\bceo\b|\biimv-ceo\b|\biim-v-ceo\b", "FAM_CEO"),
     (r"\bgslp\b|\biim-raipur-gslp\b|\bgsl\b|global\s+senior\s+leadership", "FAM_GSLP"),
     (r"\bgsmp\b|\bxlrij-edpgsm\b|global\s+senior\s+management", "FAM_GSMP"),
-    (r"\bepsliai\b|s&l\s+ai|strategy,\s*leadership\s*&\s*innovation\s+in\s+ai", "FAM_EPSLIAI"),
+    (r"\bepsliai\b|\biims\s+sla&i\b|s&l\s+ai|strategy,\s*leadership\s*&\s*innovation\s+in\s+ai", "FAM_EPSLIAI"),
     (r"\bepsl\b|\bs&l\b|strategy\s*&\s*leadership", "FAM_EPSL"),
     (r"\bsmp\b|\biima-smp\b|\biimr-sm\b|senior\s+management\s+program", "FAM_SMP"),
     (r"\bpgdmex\b|\bpgdm\b", "FAM_PGDM"),

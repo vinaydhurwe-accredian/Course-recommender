@@ -85,6 +85,8 @@ FAMILY_LABEL_OVERRIDES: Dict[str, str] = {
     "FAM_SPM": "Strategic Project Management",
     "FAM_SPML": "Strategic Project Management & Leadership",
     "FAM_EPPMT": "Project Management",
+    "FAM_FBM": "Family Business Management",
+    "FAM_TLI": "Technology Leadership & Innovation",
 }
 
 QUALIFICATION_LABELS: Dict[int, str] = {

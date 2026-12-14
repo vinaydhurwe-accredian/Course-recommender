@@ -252,12 +252,30 @@ def normalize_pipe_separated_string(value: object) -> Optional[str]:
     return " | ".join(items) if items else None
 
 
+def _extract_leading_number(val: object) -> object:
+    """Extract a leading numeric value from strings like '5+', '8+ years', or '3.5 yrs'."""
+    if pd.isna(val) or val is None:
+        return pd.NA
+    if isinstance(val, (int, float)):
+        return val
+    text = str(val).strip()
+    if not text:
+        return pd.NA
+    m = re.match(r"^(\d+(?:\.\d+)?)\s*(?:\+)?\s*(?:years?|yrs?)?$", text, flags=re.IGNORECASE)
+    if m:
+        return float(m.group(1))
+    return val
+
+
 def convert_numeric_columns(df: pd.DataFrame, numeric_cols: List[str]) -> pd.DataFrame:
     """Convert specified columns to numeric types gracefully without crashing on invalid or missing values."""
     df = df.copy()
     for col in numeric_cols:
         if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
+            series = df[col]
+            if col in ("minimum_experience_years", "maximum_experience_years"):
+                series = series.apply(_extract_leading_number)
+            df[col] = pd.to_numeric(series, errors="coerce")
     return df
 
 
