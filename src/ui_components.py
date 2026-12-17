@@ -738,8 +738,14 @@ How Recommendations Are Scored &mdash; ProgramMatch AI 5-Factor Model (100 Point
         ind_label = ind_label_map.get(ind_status, ind_status.title())
 
         if rec_has_goal:
-            gol_max_pts = float(fb.get("goal_and_industry", {}).get("active_weight", 10.0))
-            gol_contrib = float(fb.get("goal_and_industry", {}).get("points", float(gol_score) * gol_max_pts / 100.0))
+            gol_fb = fb.get("goal_and_industry", {})
+            gol_max_pts = float(gol_fb.get("active_weight", 10.0))
+            gol_contrib = float(gol_fb.get("points", float(gol_score) * gol_max_pts / 100.0))
+            goal_meta_label = (
+                f"Goal active &middot; Industry: {html.escape(ind_label)}"
+                if gol_fb.get("goal_active", has_goal_text)
+                else f"Industry active ({html.escape(ind_label)}) &middot; No goal text"
+            )
             goal_subcard_html = (
                 '<div class="score-subcard">'
                 '<div class="score-subcard-top">'
@@ -748,7 +754,7 @@ How Recommendations Are Scored &mdash; ProgramMatch AI 5-Factor Model (100 Point
                 '</div>'
                 f'<div class="score-subcard-val">{gol_contrib:.1f} / {gol_max_pts:.1f} pts '
                 f'<span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({float(gol_score):.0f}%)</span></div>'
-                f'<div class="score-subcard-meta">Goal active &middot; Industry: {html.escape(ind_label)}</div>'
+                f'<div class="score-subcard-meta">{goal_meta_label}</div>'
                 f'<div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, float(gol_score)))}%;"></div></div>'
                 '</div>'
             )

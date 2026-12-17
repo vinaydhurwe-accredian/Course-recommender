@@ -1,9 +1,10 @@
 """Streamlit Frontend for the Student Next-Course Recommendation System."""
-from typing import Dict, Any, Optional
+from pathlib import Path
+from typing import Dict, Any, List, Optional
 import pandas as pd
 import streamlit as st
 
-from config import BASE_DIR, MIN_COMPLETION_PERCENTAGE, RECOMMENDATION_CONFIG
+from config import BASE_DIR, DATA_DIR, MIN_COMPLETION_PERCENTAGE, RECOMMENDATION_CONFIG
 from src.data_loader import (
     get_programs_csv_path,
     get_students_csv_path,
@@ -34,15 +35,33 @@ st.set_page_config(
 )
 
 
+def get_available_student_csv_files() -> List[Path]:
+    """Discover available student CSV files in DATA_DIR (default student dataset first)."""
+    default_path = get_students_csv_path()
+    candidates: List[Path] = []
+    if default_path.exists():
+        candidates.append(default_path)
+    if DATA_DIR.exists():
+        for p in sorted(DATA_DIR.glob("*.csv")):
+            name_low = p.name.lower()
+            if "student" in name_low and p.resolve() not in {c.resolve() for c in candidates}:
+                candidates.append(p)
+    return candidates or [default_path]
+
+
 @st.cache_data(show_spinner=False)
 def load_and_validate_application_data(
     _schema_version: str = "v4_programmatch_yaml",
     _programs_mtime: float = 0.0,
     _students_mtime: float = 0.0,
+    students_file_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Load, clean, and validate students and programmes datasets."""
     programs_df = load_programs_data(clean=True)
-    students_df = load_students_data(clean=True)
+    students_df = load_students_data(
+        file_path=Path(students_file_path) if students_file_path else None,
+        clean=True,
+    )
     min_threshold = float(
         RECOMMENDATION_CONFIG.get("min_completion_threshold", MIN_COMPLETION_PERCENTAGE)
     )
@@ -365,21 +384,17 @@ def main() -> None:
     if "copied_pitch_code" not in st.session_state:
         st.session_state["copied_pitch_code"] = None
 
-    try:
-        prog_path = get_programs_csv_path()
-        stu_path = get_students_csv_path()
-        data_bundle = load_and_validate_application_data(
-            _programs_mtime=prog_path.stat().st_mtime if prog_path.exists() else 0.0,
-            _students_mtime=stu_path.stat().st_mtime if stu_path.exists() else 0.0,
-        )
-    except Exception as exc:
-        render_app_header("Student Next-Course Recommendation System")
-        st.error(f"Failed to load application data: {exc}")
-        return
+    available_student_files = get_available_student_csv_files()
+    student_file_labels = [p.name for p in available_student_files]
+    student_files_by_name = {p.name: p for p in available_student_files}
 
-    validation_report = data_bundle["validation_report"]
+    if (
+        "selected_student_dataset" not in st.session_state
+        or st.session_state["selected_student_dataset"] not in student_files_by_name
+    ):
+        st.session_state["selected_student_dataset"] = student_file_labels[0]
 
-    # Sidebar Navigation
+    # Sidebar Navigation & Dataset Selector
     with st.sidebar:
         st.markdown(
             """
@@ -413,6 +428,39 @@ def main() -> None:
             st.session_state["active_screen"] = chosen_screen
             st.rerun()
 
+        st.markdown("<hr style='margin: 1rem 0; border-color: #E2E8F0;'>", unsafe_allow_html=True)
+        chosen_dataset_name = st.selectbox(
+            "STUDENT DATASET",
+            options=student_file_labels,
+            index=student_file_labels.index(st.session_state["selected_student_dataset"]),
+            key="sidebar_student_dataset_select",
+            help="Switch between the main student dataset and unseen test CSVs in data/.",
+        )
+        if chosen_dataset_name != st.session_state["selected_student_dataset"]:
+            st.session_state["selected_student_dataset"] = chosen_dataset_name
+            st.session_state["selected_student_id"] = None
+            st.session_state["recommendation_result"] = None
+            st.session_state["ai_explanation_result"] = None
+            st.session_state["copied_pitch_code"] = None
+            st.rerun()
+
+    stu_path = student_files_by_name[st.session_state["selected_student_dataset"]]
+
+    try:
+        prog_path = get_programs_csv_path()
+        data_bundle = load_and_validate_application_data(
+            _programs_mtime=prog_path.stat().st_mtime if prog_path.exists() else 0.0,
+            _students_mtime=stu_path.stat().st_mtime if stu_path.exists() else 0.0,
+            students_file_path=str(stu_path),
+        )
+    except Exception as exc:
+        render_app_header("Student Next-Course Recommendation System")
+        st.error(f"Failed to load application data: {exc}")
+        return
+
+    validation_report = data_bundle["validation_report"]
+
+    with st.sidebar:
         st.markdown("<hr style='margin: 1.25rem 0; border-color: #E2E8F0;'>", unsafe_allow_html=True)
         st.caption("QUEUE ELIGIBILITY RULES")
         st.markdown(

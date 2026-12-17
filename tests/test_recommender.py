@@ -10,7 +10,10 @@ from src.config_loader import get_config_versions, load_all_configs
 from src.data_loader import load_programs_data, load_students_data
 from src.data_validator import validate_programs_catalog
 from src.recommender import (
+    AI_L2_CLUSTER,
     CourseRecommender,
+    PGDM_REDUNDANT_COMPLETED_FAMILIES,
+    SPECIALIST_TARGET_FUNCTIONS,
     derive_student_function,
     derive_student_seniority,
     derive_student_seniority_details,
@@ -21,6 +24,7 @@ from src.recommender import (
     parse_qualification_ordinal,
     rank_candidate_programs,
     rerank_candidates,
+    score_level_step,
 )
 
 
@@ -72,7 +76,14 @@ class TestProgramMatchEngine(unittest.TestCase):
         eval_no = self.recommender.evaluate_student_recommendations(student_no_goal)
         self.assertFalse(eval_no["has_goal_text"])
         self.assertEqual(eval_no["signals_summary"], "based on 4 signals")
-        self.assertIsNone(eval_no["recommendations"][0]["goal_and_industry_score"])
+        # Without goal_text, neutral-industry candidates redistribute Factor 5 (score is None),
+        # while explicit matched/mismatch industry candidates score industry directly.
+        neutral_progs = [
+            p for p in eval_no["eligible_programs"] if p.get("industry_status") == "neutral"
+        ]
+        self.assertTrue(neutral_progs)
+        self.assertIsNone(neutral_progs[0]["goal_and_industry_score"])
+        self.assertFalse(neutral_progs[0]["factor_breakdown"]["goal_and_industry"]["goal_active"])
 
         student_with_goal = student_no_goal.copy()
         student_with_goal["goal_text"] = "Become Chief Human Resources Officer leading workforce strategy"
@@ -80,6 +91,7 @@ class TestProgramMatchEngine(unittest.TestCase):
         self.assertTrue(eval_yes["has_goal_text"])
         self.assertEqual(eval_yes["signals_summary"], "based on 5 signals")
         self.assertIsNotNone(eval_yes["recommendations"][0]["goal_and_industry_score"])
+        self.assertTrue(eval_yes["recommendations"][0]["factor_breakdown"]["goal_and_industry"]["goal_active"])
 
     # ------------------------------------------------------------------
     # 2. Derived student fields
@@ -112,13 +124,17 @@ class TestProgramMatchEngine(unittest.TestCase):
         lvl, title_lvl, cap, conf = derive_student_seniority_details("Business Intelligence Analyst", 4.0)
         self.assertEqual((lvl, title_lvl, cap, conf), (1, 1, 3, "high"))
 
-        # Experience floor promotion: >= 10 yrs and title_level <= 2 -> seniority_level=3, seniority_confidence='low'
+        # Experience floor promotion (v4.1.0): >= 8 yrs and title_level <= 2 -> seniority_level=3, confidence='medium'
         lvl, title_lvl, cap, conf = derive_student_seniority_details("AI Transformation Lead", 11.0)
-        self.assertEqual((lvl, title_lvl, cap, conf), (3, 2, None, "low"))
+        self.assertEqual((lvl, title_lvl, cap, conf), (3, 2, None, "medium"))
 
-        # Under 10 yrs with title_level=2 -> stays 2, confidence='high'
+        # At 8 yrs with title_level=2 -> promoted to 3, confidence='medium'
         lvl, title_lvl, cap, conf = derive_student_seniority_details("Finance Business Partner", 8.0)
-        self.assertEqual((lvl, title_lvl, cap, conf), (2, 2, None, "high"))
+        self.assertEqual((lvl, title_lvl, cap, conf), (3, 2, None, "medium"))
+
+        # Under 8 yrs with title_level=2 -> stays 2, confidence='high'
+        lvl, title_lvl, cap, conf = derive_student_seniority_details("Finance Business Partner", 7.0)
+        self.assertEqual((lvl, title_lvl, cap, conf), (2, 2, 3, "high"))
 
     def test_in_progress_80_percent_treated_as_completed(self) -> None:
         stu_82 = pd.Series(
@@ -246,11 +262,12 @@ class TestProgramMatchEngine(unittest.TestCase):
         self.assertFalse(ok_tol2)
         self.assertTrue(any(f["gate"] == "same_function_downgrade" for f in fails_tol2))
 
-        # Lower-level different-function complement for HR leader (completed CHRO lvl 4 -> EPLAI lvl 2 technology) -> ALLOWED
+        # L5 HR leader (completed CHRO lvl 5): L2 IIMV-EPLAI is blocked by level_regression (L3+ blocks L2 universally),
+        # while L4 cross-function GSLP (step -1, different function/domain) is allowed by Gate 2 with 0.0 level_step score.
         hr_stu = pd.Series(
             {
                 "student_id": "STU_G2_HR",
-                "current_program_code": "CHRO",  # lvl 4, hr
+                "current_program_code": "CHRO",  # lvl 5, hr
                 "enrollment_status": "completed",
                 "completion_percentage": 100,
                 "qualification": "MBA",
@@ -260,10 +277,21 @@ class TestProgramMatchEngine(unittest.TestCase):
             }
         )
         hr_prof = extract_student_profile(hr_stu, self.programs_df, self.configs)
-        ok_comp, _, _ = evaluate_program_eligibility(
+        ok_l2, fails_l2, _ = evaluate_program_eligibility(
             hr_prof, self._program_row("IIMV-EPLAI"), self.configs
         )
-        self.assertTrue(ok_comp)
+        self.assertFalse(ok_l2)
+        self.assertTrue(any(f["gate"] == "level_regression" for f in fails_l2))
+
+        ok_cross_l4, _, _ = evaluate_program_eligibility(
+            hr_prof, self._program_row("IIM-Raipur-GSLP"), self.configs
+        )
+        self.assertTrue(ok_cross_l4)
+        step_score, step_meta = score_level_step(
+            hr_prof, self._program_row("IIM-Raipur-GSLP"), self.configs
+        )
+        self.assertEqual(step_meta["level_step"], -1)
+        self.assertEqual(step_score, 0.0)
 
     def test_gate_3_seniority_above_max_c_suite_vs_smp(self) -> None:
         csuite = pd.Series(
@@ -597,6 +625,364 @@ class TestProgramMatchEngine(unittest.TestCase):
             params,
         )
         self.assertEqual((sc_neut, st_neut), (0.5, "neutral"))
+
+    # ------------------------------------------------------------------
+    # 8. v4.1.0 Refactoring & Unseen Student Regression Tests
+    # ------------------------------------------------------------------
+    def test_v410_config_versions(self) -> None:
+        versions = get_config_versions()
+        self.assertEqual(versions["weights"], "4.2.0")
+        self.assertEqual(versions["designation_map"], "3.2.0")
+        self.assertEqual(versions["track_transition"], "4.0.0")
+        self.assertEqual(versions["function_fit"], "3.0.0")
+
+    def test_v410_fix1_iimr_cto_ai_row_cleaned_and_stu060_regression(self) -> None:
+        row = self._program_row("IIMR CTO&AI")
+        self.assertEqual(row["program_family_id"], "FAM_CTO")
+        self.assertEqual(row["target_function"], "technology")
+        self.assertEqual(row["domain"], "Technology")
+        self.assertEqual(int(row["level_rank"]), 5)
+        self.assertEqual(float(row["minimum_experience_years"]), 10.0)
+        self.assertNotIn("sirmaur", str(row["program_summary"]).lower())
+        self.assertIn("iim ranchi", str(row["program_summary"]).lower())
+
+        # FAM_CTO should have zero target_function variance warning now
+        val_res = validate_programs_catalog(self.programs_df, raise_on_error=True, emit_warnings=False)
+        self.assertFalse(any("FAM_CTO" in w for w in val_res["warnings"]))
+
+        # STU060 regression (GM - Data Governance, PGDMEx L4, 13 yrs, Automotive)
+        unseen_df = load_students_data(Path("data/unseen_student_data.csv"), clean=True)
+        stu060 = unseen_df[unseen_df["student_id"] == "STU060"].iloc[0]
+        res = self.recommender.evaluate_student_recommendations(stu060, top_k=3)
+        self.assertEqual(res["derived_fields"]["function"], "technology")
+        # L3 technology program (EPTLI) must be blocked by Gate 2 (level 3 < completed level 4, same function)
+        self.assertIn("EPTLI IIT MAdras Pravartak", res["gate_removals"])
+        self.assertTrue(
+            any(
+                f["gate"] == "same_function_downgrade"
+                for f in res["gate_removals"]["EPTLI IIT MAdras Pravartak"]
+            )
+        )
+        top_codes = [r["program_code"] for r in res["recommendations"]]
+        self.assertNotIn("EPTLI IIT MAdras Pravartak", top_codes)
+        # All recommended programs for STU060 must be level >= 4
+        for rec in res["recommendations"]:
+            self.assertGreaterEqual(rec["level_rank"], 4)
+
+    def test_v410_fix2_ai_l2_cluster_guard_and_stu054_regression(self) -> None:
+        self.assertEqual(AI_L2_CLUSTER, {"FAM_EPLAI", "FAM_EPGAIL", "FAM_EPGAAI"})
+
+        # STU054 regression: completed EPGAIL (FAM_EPGAAI, L2) -> must block L2 FAM_EPLAI & FAM_EPGAIL regardless of career_track
+        unseen_df = load_students_data(Path("data/unseen_student_data.csv"), clean=True)
+        stu054 = unseen_df[unseen_df["student_id"] == "STU054"].iloc[0]
+        prof054 = extract_student_profile(stu054, self.programs_df, self.configs)
+
+        for blocked_code in ("IIM-Trichy EPLAI", "IITK E&ICT PCPLAI", "IIMV-EAGL", "SP JAIN GABL"):
+            ok, fails, _ = evaluate_program_eligibility(
+                prof054, self._program_row(blocked_code), self.configs
+            )
+            self.assertFalse(ok, f"{blocked_code} should be blocked for STU054")
+            self.assertTrue(
+                any(f["gate"] == "same_content_repeat" for f in fails),
+                f"{blocked_code} expected same_content_repeat gate, got {fails}",
+            )
+
+        res054 = self.recommender.evaluate_student_recommendations(stu054, top_k=3)
+        for rec in res054["recommendations"]:
+            self.assertFalse(
+                rec["program_family_id"] in AI_L2_CLUSTER and rec["level_rank"] <= 2,
+                f"AI L2 cluster repeat leaked into STU054 Top 3: {rec['program_code']}",
+            )
+
+        # Upward L2 -> L3 progression across AI_L2_CLUSTER MUST still be allowed (ACPAIL L2 -> IIM-Ranchi-EPGAAI L3)
+        stu053 = unseen_df[unseen_df["student_id"] == "STU053"].iloc[0]
+        prof053 = extract_student_profile(stu053, self.programs_df, self.configs)
+        ok_up, fails_up, _ = evaluate_program_eligibility(
+            prof053, self._program_row("IIM-Ranchi-EPGAAI"), self.configs
+        )
+        self.assertTrue(ok_up, f"Upward L3 IIM-Ranchi-EPGAAI should be allowed after L2 ACPAIL: {fails_up}")
+        # While L2 EPGAIL / IIMV-EAGL must be blocked for STU053
+        ok_lat, fails_lat, _ = evaluate_program_eligibility(
+            prof053, self._program_row("IIMV-EAGL"), self.configs
+        )
+        self.assertFalse(ok_lat)
+        self.assertTrue(any(f["gate"] == "same_content_repeat" for f in fails_lat))
+
+    def test_v410_fix3_level_regression_gate_and_stu058_regression(self) -> None:
+        # Weights config must set step_minus_one to 0.0
+        self.assertEqual(
+            float(self.configs["weights"]["level_step_scores"]["step_minus_one"]), 0.0
+        )
+
+        # STU058 regression: Principal Product Manager, EPSLIAI (in_progress 85%, L3), 10 yrs, IT
+        unseen_df = load_students_data(Path("data/unseen_student_data.csv"), clean=True)
+        stu058 = unseen_df[unseen_df["student_id"] == "STU058"].iloc[0]
+        res058 = self.recommender.evaluate_student_recommendations(stu058, top_k=3)
+        self.assertEqual(res058["derived_fields"]["highest_completed_level"], 3)
+
+        # No L2 program may pass Gate 2 when highest_completed_level >= 3
+        for cand in res058["eligible_programs"]:
+            self.assertGreaterEqual(
+                cand["level_rank"],
+                3,
+                f"L2 program {cand['program_code']} leaked past Gate 2 for L3 student STU058",
+            )
+        self.assertIn("IITK E&ICT PCPLAI", res058["gate_removals"])
+        for rec in res058["recommendations"]:
+            self.assertGreaterEqual(rec["level_rank"], 3)
+
+        # Same history domain/target_function regression blocked even for 1-level drop (L4 -> L3 in same history function)
+        hist_stu = pd.Series(
+            {
+                "student_id": "STU_HIST_REG",
+                "current_program_code": "SMP",  # L4, General_Management, general_mgmt
+                "enrollment_status": "completed",
+                "completion_percentage": 100,
+                "qualification": "B.Tech",
+                "experience_years": 14,
+                "designation": "VP - Engineering",  # technology, sen 4
+                "current_industry": "IT",
+            }
+        )
+        hist_prof = extract_student_profile(hist_stu, self.programs_df, self.configs)
+        # IIMkashipur PGDM is L3, target_function=general_mgmt (same as completed SMP's target_function) -> BLOCKED
+        ok_pgdm, fails_pgdm, _ = evaluate_program_eligibility(
+            hist_prof, self._program_row("IIMkashipur PGDM"), self.configs
+        )
+        self.assertFalse(ok_pgdm)
+        self.assertTrue(any(f["gate"] == "level_regression" for f in fails_pgdm))
+
+    def test_v410_fix4_seniority_floor_8_years_and_stu053_regression(self) -> None:
+        # STU053 regression: Lead Machine Learning Engineer, 9 yrs -> promoted to seniority 3 (medium)
+        unseen_df = load_students_data(Path("data/unseen_student_data.csv"), clean=True)
+        stu053 = unseen_df[unseen_df["student_id"] == "STU053"].iloc[0]
+        res053 = self.recommender.evaluate_student_recommendations(stu053, top_k=3)
+        self.assertEqual(res053["derived_fields"]["seniority_level"], 3)
+        self.assertEqual(res053["derived_fields"]["seniority_confidence"], "medium")
+        self.assertEqual(res053["derived_fields"]["title_seniority_level"], 2)
+        # Can now access min_seniority_level=3 programs like EPTLI IIT MAdras Pravartak
+        top_fams = [r["program_family_id"] for r in res053["recommendations"]]
+        self.assertIn("FAM_TLI", top_fams)
+
+        # Boundary test at exactly 8 yrs (STU063: Lead Data Engineer, 8 yrs)
+        new_unseen_df = load_students_data(Path("data/new_unseen.csv"), clean=True)
+        stu063 = new_unseen_df[new_unseen_df["student_id"] == "STU063"].iloc[0]
+        res063 = self.recommender.evaluate_student_recommendations(stu063, top_k=3)
+        self.assertEqual(res063["derived_fields"]["seniority_level"], 3)
+        self.assertEqual(res063["derived_fields"]["seniority_confidence"], "medium")
+
+        # Below 8 yrs (7 yrs) remains Level 2 with high confidence
+        lvl, title_lvl, _, conf = derive_student_seniority_details("Lead Machine Learning Engineer", 7.0)
+        self.assertEqual((lvl, title_lvl, conf), (2, 2, "high"))
+
+    def test_v410_fix5_rd_industry_aware_mapping_and_stu057_regression(self) -> None:
+        # Non-tech industries with generic R&D designation -> general_mgmt
+        self.assertEqual(
+            derive_student_function("Senior Director - R&D", current_industry="Healthcare"),
+            "general_mgmt",
+        )
+        self.assertEqual(
+            derive_student_function("Senior Director - R&D", current_industry="Pharmaceuticals"),
+            "general_mgmt",
+        )
+        self.assertEqual(
+            derive_student_function("Head of R&D", current_industry="Manufacturing"),
+            "general_mgmt",
+        )
+        self.assertEqual(
+            derive_student_function("Director - R&D", current_industry=None),
+            "general_mgmt",
+        )
+
+        # Tech industries OR tech/AI/software keywords with R&D -> technology
+        for ind in ("IT", "Telecommunications", "E-commerce"):
+            self.assertEqual(
+                derive_student_function("Senior Director - R&D", current_industry=ind),
+                "technology",
+                f"Expected technology for R&D in {ind}",
+            )
+        for title in (
+            "R&D Manager - AI Systems",
+            "Director - ML R&D",
+            "VP - Data & R&D",
+            "Head of Software R&D",
+            "R&D Cloud Director",
+            "Digital R&D Lead",
+            "Tech R&D Director",
+            "IT R&D Manager",
+        ):
+            self.assertEqual(
+                derive_student_function(title, current_industry="Healthcare"),
+                "technology",
+                f"Expected technology for {title!r} even in Healthcare",
+            )
+
+        # STU057 regression: Senior Director - R&D, Healthcare, PhD Biotechnology -> general_mgmt, Top #1 FAM_CEO
+        unseen_df = load_students_data(Path("data/unseen_student_data.csv"), clean=True)
+        stu057 = unseen_df[unseen_df["student_id"] == "STU057"].iloc[0]
+        res057 = self.recommender.evaluate_student_recommendations(stu057, top_k=3)
+        self.assertEqual(res057["derived_fields"]["function"], "general_mgmt")
+        self.assertEqual(res057["recommendations"][0]["program_family_id"], "FAM_CEO")
+
+        # STU062 (Pharmaceuticals R&D -> general_mgmt) & STU068 (IT AI R&D -> technology)
+        new_unseen_df = load_students_data(Path("data/new_unseen.csv"), clean=True)
+        stu062 = new_unseen_df[new_unseen_df["student_id"] == "STU062"].iloc[0]
+        res062 = self.recommender.evaluate_student_recommendations(stu062, top_k=3)
+        self.assertEqual(res062["derived_fields"]["function"], "general_mgmt")
+        self.assertEqual(res062["recommendations"][0]["program_family_id"], "FAM_CEO")
+
+        stu068 = new_unseen_df[new_unseen_df["student_id"] == "STU068"].iloc[0]
+        res068 = self.recommender.evaluate_student_recommendations(stu068, top_k=3)
+        self.assertEqual(res068["derived_fields"]["function"], "technology")
+        self.assertEqual(res068["recommendations"][0]["program_family_id"], "FAM_TLI")
+
+    # ------------------------------------------------------------------
+    # 9. v4.2.0 Final Polish Tests (STU064, STU069, STU062)
+    # ------------------------------------------------------------------
+    def test_v420_fix1_commercial_marketing_keywords_and_stu064_regression(self) -> None:
+        # Commercial / marketing / sales / growth keywords map to general_mgmt
+        for title in (
+            "Director - Marketing",
+            "Head of Sales",
+            "Senior Brand Manager",
+            "Lead Growth Strategist",
+            "Commercial Director",
+            "Manager - Business Development",
+            "GTM Lead",
+            "Head of Go-To-Market",
+            "Chief Revenue Officer",
+        ):
+            self.assertEqual(
+                derive_student_function(title),
+                "general_mgmt",
+                f"Expected general_mgmt for {title!r}",
+            )
+
+        # Specialist domains must retain higher priority than generic growth/revenue/sales keywords
+        self.assertEqual(derive_student_function("Revenue Operations Manager"), "operations")
+        self.assertEqual(derive_student_function("Growth Engineering Lead"), "technology")
+        self.assertEqual(derive_student_function("Sales Finance Controller"), "finance")
+        self.assertEqual(derive_student_function("HR Business Development Manager"), "hr")
+        self.assertEqual(derive_student_function("Marketing Analytics Lead"), "technology")
+
+        # STU064 regression: Director - Marketing (FMCG, IIMV-EAGL) -> general_mgmt, EPTLI no longer in Top 3
+        new_unseen_df = load_students_data(Path("data/new_unseen.csv"), clean=True)
+        stu064 = new_unseen_df[new_unseen_df["student_id"] == "STU064"].iloc[0]
+        res064 = self.recommender.evaluate_student_recommendations(stu064, top_k=3)
+        self.assertEqual(res064["derived_fields"]["function"], "general_mgmt")
+        top_fams = [r["program_family_id"] for r in res064["recommendations"]]
+        self.assertNotIn("FAM_TLI", top_fams)
+        self.assertIn("FAM_EPSL", top_fams)
+        self.assertIn("FAM_EPSLIAI", top_fams)
+        self.assertIn("FAM_GSLP", top_fams)
+
+    def test_v420_fix2_unrelated_specialist_mismatch_and_stu069_regression(self) -> None:
+        self.assertEqual(
+            SPECIALIST_TARGET_FUNCTIONS, {"hr", "finance", "operations", "project_mgmt"}
+        )
+
+        # STU069 regression: Assistant Manager - Operations, 4 yrs, IITH-SPM -> IIMR SHRL (HR) blocked
+        new_unseen_df = load_students_data(Path("data/new_unseen.csv"), clean=True)
+        stu069 = new_unseen_df[new_unseen_df["student_id"] == "STU069"].iloc[0]
+        res069 = self.recommender.evaluate_student_recommendations(stu069, top_k=3)
+        self.assertEqual(res069["derived_fields"]["function"], "operations")
+        self.assertIn("IIMR SHRL", res069["gate_removals"])
+        self.assertTrue(
+            any(
+                f["gate"] == "unrelated_specialist_mismatch"
+                for f in res069["gate_removals"]["IIMR SHRL"]
+            )
+        )
+        # No unrelated specialist (HR/Finance/PM) may appear in eligible programs or Top 3
+        for cand in res069["eligible_programs"]:
+            self.assertNotIn(cand["target_function"], {"hr", "finance", "project_mgmt"})
+        # Exempt broadening tracks (AI, Innovation) remain eligible and recommended
+        top_codes = [r["program_code"] for r in res069["recommendations"]]
+        self.assertEqual(top_codes, ["IITK E&ICT PCPLAI", "IITH-EPDTI"])
+
+        # STU057 also no longer receives unrelated Finance (CFO) program
+        unseen_df = load_students_data(Path("data/unseen_student_data.csv"), clean=True)
+        stu057 = unseen_df[unseen_df["student_id"] == "STU057"].iloc[0]
+        res057 = self.recommender.evaluate_student_recommendations(stu057, top_k=3)
+        self.assertIn("IIMR PGCFO", res057["gate_removals"])
+        self.assertTrue(
+            any(
+                f["gate"] == "unrelated_specialist_mismatch"
+                for f in res057["gate_removals"]["IIMR PGCFO"]
+            )
+        )
+        self.assertNotIn("FAM_CFO", [r["program_family_id"] for r in res057["recommendations"]])
+
+    def test_v420_fix3_redundant_pgdm_after_exec_or_phd_and_stu062_regression(self) -> None:
+        self.assertEqual(
+            PGDM_REDUNDANT_COMPLETED_FAMILIES, {"FAM_SMP", "FAM_GSLP", "FAM_GSMP"}
+        )
+
+        # STU062 regression: Senior Director - R&D, PhD, 15 yrs, completed L4 SMP -> PGDMEx blocked
+        new_unseen_df = load_students_data(Path("data/new_unseen.csv"), clean=True)
+        stu062 = new_unseen_df[new_unseen_df["student_id"] == "STU062"].iloc[0]
+        res062 = self.recommender.evaluate_student_recommendations(stu062, top_k=3)
+        self.assertIn("PGDMEx", res062["gate_removals"])
+        self.assertTrue(
+            any(
+                f["gate"] == "redundant_mba_pgdm"
+                for f in res062["gate_removals"]["PGDMEx"]
+            )
+        )
+        top_fams = [r["program_family_id"] for r in res062["recommendations"]]
+        self.assertNotIn("FAM_PGDM", top_fams)
+        self.assertEqual(top_fams, ["FAM_CEO", "FAM_GSLP", "FAM_GSMP"])
+
+        # Non-PhD who completed L4 FAM_GSLP (without MBA/PGDM degree) also has FAM_PGDM blocked
+        exec_non_mba = pd.Series(
+            {
+                "student_id": "STU_EXEC_NOMBA",
+                "current_program_code": "IIM-Raipur-GSLP",  # L4 FAM_GSLP
+                "enrollment_status": "completed",
+                "completion_percentage": 100,
+                "qualification": "B.Tech",
+                "degree_name": "B.Tech - Mechanical",
+                "experience_years": 16,
+                "designation": "VP - Strategy",
+                "current_industry": "Manufacturing",
+            }
+        )
+        prof_exec = extract_student_profile(exec_non_mba, self.programs_df, self.configs)
+        ok_exec, fails_exec, _ = evaluate_program_eligibility(
+            prof_exec, self._program_row("PGDMEx"), self.configs
+        )
+        self.assertFalse(ok_exec)
+        self.assertTrue(any(f["gate"] == "redundant_mba_pgdm" for f in fails_exec))
+
+        # PhD who completed L5 CDAIO (not in SMP/GSLP/GSMP) also has FAM_PGDM blocked by PhD+L4+ rule
+        phd_l5 = pd.Series(
+            {
+                "student_id": "STU_PHD_L5",
+                "current_program_code": "CDAIO",  # L5 FAM_CDAIO
+                "enrollment_status": "completed",
+                "completion_percentage": 100,
+                "qualification": "PhD",
+                "degree_name": "PhD - Physics",
+                "experience_years": 15,
+                "designation": "VP - Data Science",
+                "current_industry": "IT",
+            }
+        )
+        prof_phd = extract_student_profile(phd_l5, self.programs_df, self.configs)
+        ok_phd, fails_phd, _ = evaluate_program_eligibility(
+            prof_phd, self._program_row("PGDMEx"), self.configs
+        )
+        self.assertFalse(ok_phd)
+        self.assertTrue(any(f["gate"] == "redundant_mba_pgdm" for f in fails_phd))
+
+        # Non-PhD L3 graduate without MBA (STU058: MCA, EPSLIAI L3) still has PGDMEx eligible
+        unseen_df = load_students_data(Path("data/unseen_student_data.csv"), clean=True)
+        stu058 = unseen_df[unseen_df["student_id"] == "STU058"].iloc[0]
+        prof058 = extract_student_profile(stu058, self.programs_df, self.configs)
+        ok_058, _, _ = evaluate_program_eligibility(
+            prof058, self._program_row("PGDMEx"), self.configs
+        )
+        self.assertTrue(ok_058)
 
 
 if __name__ == "__main__":

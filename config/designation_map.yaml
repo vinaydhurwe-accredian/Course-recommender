@@ -1,4 +1,4 @@
-version: "2.0.0"
+version: "3.2.0"
 
 # Fixed priority order when multiple function keywords match a designation
 function_priority:
@@ -73,12 +73,15 @@ function_keywords:
     - chief ai
     - artificial intelligence
     - generative ai
+    - data governance
     - data science
     - data scientist
     - data & analytics
     - data and analytics
+    - data
     - business intelligence
     - machine learning
+    - product manager
     - software
     - engineering
     - engineer
@@ -116,8 +119,43 @@ function_keywords:
     - evp
     - avp
     - vp
-    - product manager
     - general management
+    - marketing
+    - sales
+    - brand
+    - growth
+    - commercial
+    - business development
+    - gtm
+    - go-to-market
+    - revenue
+
+# Industry-aware conditional function rules (evaluated after hr/finance/operations/project_mgmt
+# and before unconditional technology/general_mgmt keywords)
+conditional_function_rules:
+  - keywords:
+      - r&d
+      - research & development
+      - research and development
+    tech_designation_keywords:
+      - ai
+      - ml
+      - data
+      - software
+      - it
+      - digital
+      - cloud
+      - tech
+      - machine learning
+      - artificial intelligence
+      - technology
+    tech_industries:
+      - it
+      - telecommunications
+      - e-commerce
+      - ecommerce
+    tech_function: technology
+    fallback_function: general_mgmt
 
 # Seniority levels (1-5). Evaluated using phrase precedence (highest matched tier wins,
 # while compound exceptions like 'vice president', 'financial controller', and 'business partner'
@@ -239,12 +277,13 @@ experience_caps:
   - max_experience_exclusive: 8.0
     max_seniority_level: 3
 
-# Experience floor promotion: if experience_years >= 10 and designation-derived level <= 2,
-# promote seniority_level to 3 and mark seniority_confidence=low.
+# Experience floor promotion: if experience_years >= 8 and designation-derived level <= 2,
+# promote seniority_level to 3 and mark seniority_confidence=medium.
 seniority_experience_floor:
-  min_experience_years: 10.0
+  min_experience_years: 8.0
   max_title_level: 2
   promoted_seniority_level: 3
+  promoted_confidence: medium
 
 # Ordinal mapping for qualifications (1 Diploma, 2 Graduate, 3 Postgraduate, 4 Doctorate)
 qualification_ordinals:

@@ -1,0 +1,11 @@
+student_id,current_program_code,enrollment_status,completion_percentage,qualification,degree_name,completion_year,experience_years,designation,working_status,current_industry,previous_industry
+STU061,IIM-Raipur-GSLP,completed,100,MBA,MBA - General Management,2010,14,Founder & Managing Director,yes,Retail,FMCG
+STU062,SMP,completed,100,PhD,PhD - Chemistry,2009,15,Senior Director - R&D,yes,Pharmaceuticals,Healthcare
+STU063,ACPAIL,completed,100,B.Tech,B.Tech - Computer Science,2017,8,Lead Data Engineer,yes,IT,E-commerce
+STU064,IIMV-EAGL,completed,100,MBA,MBA - Marketing,2011,13,Director - Marketing,yes,FMCG,Retail
+STU065,SHRL,completed,100,MBA,MBA - Human Resources,2008,16,VP - Human Resources,yes,BFSI,Consulting
+STU066,EPSL,completed,100,CA,Chartered Accountant,2012,12,Head of FP&A,yes,Consulting,BFSI
+STU067,IIML-EPSPML,in_progress,90,M.Tech,M.Tech - Computer Science,2013,11,Principal Software Architect,yes,IT,Telecommunications
+STU068,EPGAIL,completed,100,M.Tech,M.Tech - Artificial Intelligence,2015,9,R&D Manager - AI Systems,yes,IT,BFSI
+STU069,IITH-SPM,completed,100,B.Tech,B.Tech - Mechanical Engineering,2021,4,Assistant Manager - Operations,yes,Manufacturing,Automotive
+STU070,PGDMEx,completed,100,B.E.,B.E. - Computer Engineering,2010,14,General Manager - IT Infrastructure,yes,BFSI,IT

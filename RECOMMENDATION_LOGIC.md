@@ -1,8 +1,8 @@
 # ProgramMatch AI — Recommendation Logic Tracker & Review
 
 > **Last Updated:** 2026-12-17  
-> **Active Config Versions:** `weights: 3.0.0` | `function_fit: 3.0.0` | `track_transition: 3.0.0` | `designation_map: 2.0.0`  
-> **Active Datasets:** `data/programs.csv` (58 programs, 20 families) · `data/students_data.csv` (50 students) · `data/gold_dev.csv` (30 dev) · `data/gold_holdout.csv` (20 holdout) · `data/gold_tuning.csv` (50 archive)
+> **Active Config Versions:** `weights: 4.2.0` | `function_fit: 3.0.0` | `track_transition: 4.0.0` | `designation_map: 3.2.0`  
+> **Active Datasets:** `data/programs.csv` (58 programs, 20 families) · `data/students_data.csv` (50 students) · `data/unseen_student_data.csv` (10 unseen test students) · `data/new_unseen.csv` (10 unseen test students) · `data/gold_dev.csv` (30 dev) · `data/gold_holdout.csv` (20 holdout)
 
 ---
 
@@ -30,33 +30,36 @@ All filtering, scoring, and ranking is 100% deterministic Python driven by versi
    - `4`: Head / Director / VP / General Manager
    - `5`: CXO / CEO / CTO / CFO / COO / CHRO / MD / Founder
    - **Experience caps**: `< 4 yrs` → max level 2; `< 8 yrs` → max level 3.
-   - **Experience floor**: `>= 10 yrs` with level 1–2 title → bumped to level 3 (low confidence).
+   - **Experience floor**: `>= 8 yrs` with level 1–2 title → bumped to level 3 (`medium` confidence).
 3. **Qualification Ordinal (1–4)**: `1` Diploma, `2` Graduate, `3` Postgraduate, `4` Doctorate.
 4. **Completed Background**: `highest_completed_level`, `enrolled_program_codes`, `enrolled_family_ids`, `known_domains`, `known_tracks`, `known_skill_tokens` (dropping `Tools:` clauses and standalone tool names).
 
-### Step 3: 5 Hard Eligibility Gates
+### Step 3: 8 Hard Eligibility Gates
 A candidate program is blocked before scoring if it fails any gate:
-1. **Gate 1 — No Repeats**: Blocks exact `current_program_code`, any program sharing `program_family_id`, and same-level/lower repeats in the same `domain` for `technology` / `technology_leadership` tracks.
-2. **Gate 2 — No Same-Function Downgrade**: Blocks programs in the same function (`cand_fn == student_fn`, plus `technology` ↔ `ai`) whose `level_rank` is more than `downgrade_tolerance` (`1`) below `highest_completed_level`. Cross-functional complements are never blocked here.
+1. **Gate 1 — No Repeats**: Blocks exact `current_program_code`, any program sharing `program_family_id`, cross-family `AI_L2_CLUSTER` (`FAM_EPLAI`, `FAM_EPGAIL`, `FAM_EPGAAI`) `level_rank <= 2` repeats regardless of `career_track` (while allowing upward `level_rank >= 3` progression), and same-level/lower repeats in the same `domain` for `technology` / `technology_leadership` tracks.
+2. **Gate 2 — No Level Regression (`same_function_downgrade` / `level_regression`)**: Blocks `level_rank < highest_completed_level` whenever the candidate shares `Target_Function` or `domain` with the student's function or completed history; universally blocks `level_rank <= 2` when `highest_completed_level >= 3`; and blocks cross-function regressions exceeding `downgrade_tolerance` (`1`).
 3. **Gate 3 — Seniority Check**: Requires `student_seniority >= min_seniority_level` (and `<= max_seniority_level` if present).
 4. **Gate 4 — Experience Check**: Requires `experience_years >= minimum_experience_years`. Also enforces an executive floor: students with `< 5` years experience are blocked from executive programs (`level_rank >= 3` or `min_seniority_level >= 3`).
 5. **Gate 5 — Qualification Check**: Requires `student_qualification_ordinal >= program_qualification_ordinal` (skipped with warning if blank).
+6. **Gate 6 — Redundant MBA/PGDM (`redundant_mba_pgdm`)**: Blocks `FAM_PGDM` when the student already holds an `MBA` or `PGDM` in `qualification` or `degree_name`, OR has completed a senior executive GM program in `{"FAM_SMP", "FAM_GSLP", "FAM_GSMP"}` at `level >= 4`, OR holds a PhD (`qualification_ordinal == 4`) with `highest_completed_level >= 4`.
+7. **Gate 7 — Niche Audience Check (`niche_audience_mismatch`)**: Config-driven `niche_family_gates` restricts `FAM_FBM` (Family Business Management) to designations/goals matching founder/promoter/owner/entrepreneur/MD/family business keywords.
+8. **Gate 8 — Unrelated Specialist Track (`unrelated_specialist_mismatch`)**: When `student_function != "unknown"` and `target_function` is a specialist track in `{"hr", "finance", "operations", "project_mgmt"}`, blocks the program if `function_fit <= 0.15` (keeping `general_mgmt`, `strategy`, `innovation`, `ai`, and `technology` exempt for cross-functional broadening).
 
 ### Step 4: 5-Factor Scoring (0–100 Points)
-When `goal_text` is blank, the 10 pts of Factor 5 are redistributed proportionally across Factors 1–4 (`33.33 / 27.78 / 22.22 / 16.67`).
+When `goal_text` is blank **and** `industry_status == "neutral"`, the 10 pts of Factor 5 are redistributed proportionally across Factors 1–4 (`33.33 / 27.78 / 22.22 / 16.67`). When `industry_status` is explicitly `"matched"` (`1.0`) or `"mismatch"` (`0.2`), Factor 5 stays active with `10.0 pts`.
 
 | # | Factor | Base Weight | Logic Summary |
 |---|---|---:|---|
 | 1 | **Function Fit** | 30 | Matrix lookup (`config/function_fit.yaml`) for `student_function × target_function`. Executive tech/AI leadership (`level_rank >= 4`, `leadership`) applies non-tech overrides (`0.1` for HR/Fin/Ops/PM, `0.35` for General Mgmt). |
-| 2 | **Complement & Novelty** | 25 | 4×4 `career_track` transition matrix (`config/track_transition.yaml`) minus up to `0.35` skill-token overlap penalty. Forced to `0.0` if same track AND same domain. |
+| 2 | **Complement & Novelty** | 25 | Decoupled blend (`config/track_transition.yaml` v4.0.0): `0.55 × track_transition + 0.45 × (1 - token_overlap_ratio)`. Same track AND same domain sets `track_transition = 0.0` without zeroing out genuine new skills. |
 | 3 | **Seniority & Experience** | 20 | `1.0` baseline; `-0.08` penalty when `student_sen - min_sen >= 2` (for `level_rank < 5`); over-experience penalty (`0.025/yr` past `min_exp + 10 yrs`, capped at `0.25`). |
-| 4 | **Level Step** | 15 | `+1` level → `1.0`, `+2` → `0.75`, `0` → `0.5`, `+3+` → `0.55`; cross-function complement → `0.5`. |
-| 5 | **Goal & Industry** | 10 | `85%` keyword match of `goal_text` against program skills/domain/target roles + `15%` industry match. |
+| 4 | **Level Step** | 15 | `+1` level → `1.0`, `+2` → `0.75`, `+3+` → `0.55`, `0` or cross-fn complement → `0.5`, `-1` → `0.0`, `<= -2` → `0.0`. |
+| 5 | **Goal & Industry** | 10 | With `goal_text`: `85%` goal keyword recall + `15%` industry match. Without `goal_text`: uses `industry_score` (`1.0` matched / `0.2` mismatch) when non-neutral; redistributed only when neutral. |
 
 ### Step 5: Post-Scoring Re-Ranking
 1. **Family Collapse**: Keep the highest-scoring program per `program_family_id`; attach other institutes as `institute_alternatives`.
 2. **Minimum Score Cutoff**: Drop anything `< 40.0` (returns `"No strong match"` if 0 pass).
-3. **Near-Tie Deterministic Tiebreak**: Scores within `2.0` pts are ordered by smaller `level_rank_gap`, then `program_code` ascending.
+3. **Strict Descending Score Sort**: Ranks strictly by final post-redistribution Match Score descending (`tie_margin = 0.0`), breaking exact score ties deterministically by smaller `level_rank_gap`, then `program_code` ascending.
 4. **Track Diversity Cap**: At most `1` `technology` program and at most `2` of any other `career_track` in Top 3.
 
 ---
@@ -168,3 +171,6 @@ When `goal_text` is blank, the 10 pts of Factor 5 are redistributed proportional
 | 2026-12-14 | `v3.0.0` | Migrated to `data/programs.csv` (58 programs, 20 families); 4 canonical `career_track`s; 9 `target_function`s; removed required `max_seniority_level`; tuned `step_large_jump` to `0.55` | `39/50 (78.0%)` (full 50) | 6/6 | 37/37 |
 | 2026-12-17 | `v3.0.1` (Eval Split) | Split `gold_tuning.csv` into disjoint `gold_dev.csv` (30) & `gold_holdout.csv` (20) with forbidden columns stripped; added `--split dev\|holdout\|both\|full`, overlap guard, holdout detail suppression, gate-feasible metric, and fixed stale `"technical"` safety check | Dev `86.2%` / Holdout `82.4%` (`+3.9 pp`) | 6/6 | 37/37 |
 | 2026-12-17 | `v3.0.2` (UI Breakdown) | Redesigned 5-factor weighted score breakdown cards (`src/ui_components.py`, `assets/styles.css`) with weight pills, weighted points earned, 1-line factual signals, equal-height alignment, and non-empty 5th Goal & Industry card | Dev `86.2%` / Holdout `82.4%` (`+3.9 pp`) | 6/6 | 37/37 |
+| 2026-12-17 | `v4.0.0` (Unseen Audit) | Strict descending score sort (`tie_margin: 0.0`); decoupled `0.55/0.45` track+novelty blend; conditional industry redistribution (only when neutral); cross-fn `level_regression` gate + `-1` step `0.15`; `redundant_mba_pgdm` gate; `FAM_FBM` `niche_audience_mismatch` gate; `R&D` / `Data Governance` / `Product Manager` → `technology` (`designation_map: 3.0.0`) | Dev `92.9%` / Holdout `93.3%` (`-0.5 pp`) | 6/6 | 38/38 |
+| 2026-12-17 | `v4.1.0` (Edge-Case Fixes) | Cleaned `IIMR CTO&AI` catalogue row (`Target_Function: Technology`, `min_exp: 10`); added Gate 1 `AI_L2_CLUSTER` L2 cross-family guard; tightened Gate 2 (block `< highest_completed_level` for same function/history, universal L2 block for L3+, `step_minus_one: 0.0`); lowered seniority floor to `>= 8 yrs` (`medium` confidence); made `R&D` mapping industry-aware (`weights: 4.1.0`, `designation_map: 3.1.0`) | Dev `96.3%` / Holdout `93.3%` (`+3.0 pp`) | 6/6 | 43/43 |
+| 2026-12-17 | `v4.2.0` (Final Polish) | Added commercial/marketing/sales/growth keywords under `general_mgmt` (`designation_map: 3.2.0`); added Gate 8 `unrelated_specialist_mismatch` (blocks unrelated HR/Finance/Ops/PM when `function_fit <= 0.15`); extended Gate 6 `redundant_mba_pgdm` to block `FAM_PGDM` after L4+ `SMP`/`GSLP`/`GSMP` or PhD (`weights: 4.2.0`) | Dev `96.3%` / Holdout `93.3%` (`+3.0 pp`, Holdout picks `45.2%`) | 6/6 | 46/46 |

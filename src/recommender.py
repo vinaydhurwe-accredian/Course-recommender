@@ -97,6 +97,25 @@ QUALIFICATION_LABELS: Dict[int, str] = {
     4: "Doctorate",
 }
 
+AI_L2_CLUSTER: Set[str] = {
+    "FAM_EPLAI",
+    "FAM_EPGAIL",
+    "FAM_EPGAAI",
+}
+
+SPECIALIST_TARGET_FUNCTIONS: Set[str] = {
+    "hr",
+    "finance",
+    "operations",
+    "project_mgmt",
+}
+
+PGDM_REDUNDANT_COMPLETED_FAMILIES: Set[str] = {
+    "FAM_SMP",
+    "FAM_GSLP",
+    "FAM_GSMP",
+}
+
 
 # ==============================================================================
 # TEXT & KEYWORD HELPERS
@@ -165,22 +184,54 @@ def _normalize_institute_name(institute: Any) -> str:
 def derive_student_function(
     designation: Optional[str],
     designation_cfg: Optional[Dict[str, Any]] = None,
+    current_industry: Optional[str] = None,
 ) -> str:
-    """Map student designation keywords to a canonical function using fixed priority order."""
+    """Map student designation keywords to a canonical function using fixed priority order,
+    with industry-aware conditional rules (e.g. R&D -> technology only when designation has
+    tech/AI/software keywords or current_industry is IT/Telecommunications/E-commerce)."""
     cfg = designation_cfg or load_all_configs()["designation_map"]
     text = _clean_opt_str(designation)
     if not text:
         return "unknown"
 
     text_lower = text.lower()
+    industry_norm = (_clean_opt_str(current_industry) or "").lower()
     priority: List[str] = cfg.get("function_priority", [])
     kw_map: Dict[str, List[str]] = cfg.get("function_keywords", {})
+    conditional_rules: List[Dict[str, Any]] = cfg.get("conditional_function_rules", []) or []
 
+    def _eval_conditional_rules() -> Optional[str]:
+        for rule in conditional_rules:
+            rule_kws = [str(k) for k in (rule.get("keywords") or [])]
+            if any(_keyword_matches(text_lower, kw) for kw in rule_kws):
+                tech_kws = [str(k) for k in (rule.get("tech_designation_keywords") or [])]
+                tech_inds = {str(ind).strip().lower() for ind in (rule.get("tech_industries") or [])}
+                has_tech_kw = any(_keyword_matches(text_lower, tk) for tk in tech_kws)
+                has_tech_ind = bool(industry_norm and industry_norm in tech_inds)
+                if has_tech_kw or has_tech_ind:
+                    return str(rule.get("tech_function", "technology"))
+                return str(rule.get("fallback_function", "general_mgmt"))
+        return None
+
+    conditional_checked = False
     for func_name in priority:
+        # Evaluate industry-aware conditional rules right before technology/general_mgmt
+        if not conditional_checked and func_name in {"technology", "general_mgmt"}:
+            conditional_checked = True
+            cond_match = _eval_conditional_rules()
+            if cond_match:
+                return cond_match
+
         keywords = kw_map.get(func_name, [])
         for kw in keywords:
             if _keyword_matches(text_lower, str(kw)):
                 return func_name
+
+    if not conditional_checked:
+        cond_match = _eval_conditional_rules()
+        if cond_match:
+            return cond_match
+
     return "unknown"
 
 
@@ -263,14 +314,15 @@ def derive_student_seniority_details(
 
     final_level = min(base_level, exp_cap) if exp_cap is not None else base_level
 
-    # Experience floor promotion: e.g. experience_years >= 10 and title_level <= 2 -> seniority_level = 3, confidence = low
+    # Experience floor promotion: e.g. experience_years >= 8 and title_level <= 2 -> seniority_level = 3, confidence = medium
     if exp_floor_cfg and experience_years is not None and title_level is not None:
-        min_exp_promote = float(exp_floor_cfg.get("min_experience_years", 10.0))
+        min_exp_promote = float(exp_floor_cfg.get("min_experience_years", 8.0))
         max_title_promote = int(exp_floor_cfg.get("max_title_level", 2))
         promoted_level = int(exp_floor_cfg.get("promoted_seniority_level", 3))
+        promoted_conf = str(exp_floor_cfg.get("promoted_confidence", "medium"))
         if experience_years >= min_exp_promote and title_level <= max_title_promote:
             final_level = max(final_level, promoted_level)
-            seniority_confidence = "low"
+            seniority_confidence = promoted_conf
 
     final_level = max(1, min(5, int(final_level)))
     return final_level, title_level, exp_cap, seniority_confidence
@@ -479,12 +531,20 @@ def extract_student_profile(
 
     # Derived fields from completed (or >=80% in_progress) programs
     highest_completed_level: Optional[int] = None
+    completed_family_ids: Set[str] = set()
     known_domains: Set[str] = set()
     known_tracks: Set[str] = set()
+    known_target_functions: Set[str] = set()
     known_skills: List[str] = []
     seen_skills: Set[str] = set()
 
     for prog in completed_programs:
+        fam_id = _clean_opt_str(prog.get("program_family_id"))
+        if fam_id:
+            completed_family_ids.add(fam_id)
+            completed_family_ids.add(
+                re.sub(r"^FAM_(?:IIM|IIT|XLRI|SPJAIN)_[A-Z]+_", "FAM_", fam_id)
+            )
         lvl = prog.get("level_rank")
         if pd.notna(lvl):
             lvl_int = int(float(lvl))
@@ -499,6 +559,9 @@ def extract_student_profile(
         trk = _clean_opt_str(prog.get("career_track"))
         if trk:
             known_tracks.add(trk.lower())
+        tfn = _clean_opt_str(prog.get("target_function"))
+        if tfn:
+            known_target_functions.add(tfn.lower())
         for sk in parse_normalized_skills(prog.get("skills_covered")):
             if sk not in seen_skills:
                 seen_skills.add(sk)
@@ -507,7 +570,9 @@ def extract_student_profile(
     known_skill_tokens = normalize_skill_tokens(known_skills)
 
     # Derived function, seniority_level (with confidence), and qualification ordinal
-    student_function = derive_student_function(designation, desig_cfg)
+    student_function = derive_student_function(
+        designation, desig_cfg, current_industry=current_industry
+    )
     seniority_level, title_seniority_level, exp_cap, seniority_confidence = derive_student_seniority_details(
         designation, experience_years, desig_cfg
     )
@@ -562,9 +627,11 @@ def extract_student_profile(
         "qualification_ordinal": qualification_ordinal,
         "known_domains": sorted(known_domains),
         "known_tracks": sorted(known_tracks),
+        "known_target_functions": sorted(known_target_functions),
         "known_skills_count": len(known_skills),
         "enrolled_program_codes": sorted(enrolled_program_codes),
         "enrolled_family_ids": sorted(enrolled_family_ids),
+        "completed_family_ids": sorted(completed_family_ids),
     }
 
     return {
@@ -592,10 +659,12 @@ def extract_student_profile(
         "qualification_ordinal": qualification_ordinal,
         "known_domains": known_domains,
         "known_tracks": known_tracks,
+        "known_target_functions": known_target_functions,
         "known_skills": known_skills,
         "known_skill_tokens": known_skill_tokens,
         "enrolled_program_codes": enrolled_program_codes,
         "enrolled_family_ids": enrolled_family_ids,
+        "completed_family_ids": completed_family_ids,
         "derived_fields": derived_fields_summary,
         # Metadata
         "active_signals_count": active_signals_count,
@@ -650,6 +719,8 @@ def evaluate_program_eligibility(
 
     # Gate 1: Completed or enrolled program, same program_family_id, or same-content repeat
     cand_fam_canonical = re.sub(r"^FAM_(?:IIM|IIT|XLRI|SPJAIN)_[A-Z]+_", "FAM_", cand_family)
+    enrolled_families = student_profile.get("enrolled_family_ids", set())
+    ai_l2_cluster = set(weights_cfg.get("gates", {}).get("ai_l2_cluster") or AI_L2_CLUSTER)
     if cand_code and cand_code in student_profile.get("enrolled_program_codes", set()):
         gate_failures.append(
             {
@@ -658,8 +729,8 @@ def evaluate_program_eligibility(
             }
         )
     elif cand_family and (
-        cand_family in student_profile.get("enrolled_family_ids", set())
-        or cand_fam_canonical in student_profile.get("enrolled_family_ids", set())
+        cand_family in enrolled_families
+        or cand_fam_canonical in enrolled_families
     ):
         gate_failures.append(
             {
@@ -671,7 +742,24 @@ def evaluate_program_eligibility(
         cand_track_low = (_clean_opt_str(candidate_row.get("career_track")) or "").lower()
         cand_dom_low = (_clean_opt_str(candidate_row.get("domain")) or "").lower()
         highest_lvl_check = student_profile.get("highest_completed_level")
+        enrolled_ai_cluster = enrolled_families & ai_l2_cluster
         if (
+            enrolled_ai_cluster
+            and (cand_family in ai_l2_cluster or cand_fam_canonical in ai_l2_cluster)
+            and cand_level is not None
+            and cand_level <= 2
+        ):
+            gate_failures.append(
+                {
+                    "gate": "same_content_repeat",
+                    "reason": (
+                        f"Same-content repeat blocked: student already completed or is enrolled in "
+                        f"AI L2 cluster {sorted(enrolled_ai_cluster)}, so level-{cand_level} program "
+                        f"{cand_code} ({cand_fam_canonical}) is excluded."
+                    ),
+                }
+            )
+        elif (
             cand_track_low in {"technology", "technology_leadership"}
             and cand_track_low in student_profile.get("known_tracks", set())
             and cand_dom_low in student_profile.get("known_domains", set())
@@ -689,33 +777,69 @@ def evaluate_program_eligibility(
                 }
             )
 
-    # Gate 2: Downgrade gate, same function only.
-    # Block only when program level_rank is more than downgrade_tolerance below highest_completed_level
-    # (default downgrade_tolerance=1 -> block when 2 or more levels below highest_completed_level).
+    # Gate 2: No level regression (same-function/history downgrade + L3+ L2 block + cross-function regression).
     student_fn = student_profile.get("function", "unknown")
     highest_lvl = student_profile.get("highest_completed_level")
-    downgrade_tolerance = int(weights_cfg.get("gates", {}).get("downgrade_tolerance", 1))
-    same_fn_for_downgrade = (
+    gates_cfg = weights_cfg.get("gates", {})
+    downgrade_tolerance = int(gates_cfg.get("downgrade_tolerance", 1))
+    block_l2_for_l3_plus = bool(gates_cfg.get("block_l2_for_l3_plus", True))
+    cand_dom_low = (_clean_opt_str(candidate_row.get("domain")) or "").lower()
+    cand_dom_norm = cand_dom_low.replace("_", " ")
+    known_domains = student_profile.get("known_domains", set())
+    known_domains_norm = {d.replace("_", " ") for d in known_domains}
+    known_target_fns = student_profile.get("known_target_functions", set())
+
+    same_fn_as_student = (student_fn != "unknown") and (
         cand_fn == student_fn
         or (student_fn == "technology" and cand_fn == "ai")
     )
-    if (
-        highest_lvl is not None
-        and cand_level is not None
-        and student_fn != "unknown"
-        and same_fn_for_downgrade
-        and (highest_lvl - cand_level) > downgrade_tolerance
-    ):
-        gate_failures.append(
-            {
-                "gate": "same_function_downgrade",
-                "reason": (
-                    f"Same-function downgrade blocked: {cand_code} is level {cand_level} "
-                    f"in {cand_fn}, more than {downgrade_tolerance} level(s) below student "
-                    f"highest completed level {highest_lvl}."
-                ),
-            }
-        )
+    same_fn_as_history = bool(cand_fn and cand_fn in known_target_fns)
+    same_domain_as_history = bool(
+        cand_dom_low and (cand_dom_low in known_domains or cand_dom_norm in known_domains_norm)
+    )
+
+    if highest_lvl is not None and cand_level is not None:
+        if same_fn_as_student and cand_level < highest_lvl:
+            gate_failures.append(
+                {
+                    "gate": "same_function_downgrade",
+                    "reason": (
+                        f"Same-function downgrade blocked: {cand_code} is level {cand_level} "
+                        f"in {cand_fn}, below student highest completed level {highest_lvl}."
+                    ),
+                }
+            )
+        elif (same_fn_as_history or same_domain_as_history) and cand_level < highest_lvl:
+            gate_failures.append(
+                {
+                    "gate": "level_regression",
+                    "reason": (
+                        f"Level regression blocked: {cand_code} (level {cand_level}) shares "
+                        f"function/domain with student history and is below highest completed level {highest_lvl}."
+                    ),
+                }
+            )
+        elif block_l2_for_l3_plus and highest_lvl >= 3 and cand_level <= 2:
+            gate_failures.append(
+                {
+                    "gate": "level_regression",
+                    "reason": (
+                        f"Level regression blocked: {cand_code} is level {cand_level} (<= 2), "
+                        f"excluded for students with highest completed level {highest_lvl} (>= 3)."
+                    ),
+                }
+            )
+        elif (highest_lvl - cand_level) > downgrade_tolerance:
+            gate_failures.append(
+                {
+                    "gate": "level_regression",
+                    "reason": (
+                        f"Level regression blocked: {cand_code} is level {cand_level}, "
+                        f"more than {downgrade_tolerance} level(s) below student "
+                        f"highest completed level {highest_lvl}."
+                    ),
+                }
+            )
 
     # Gate 3: Seniority band [min_seniority_level, max_seniority_level]
     student_sen = student_profile.get("seniority_level")
@@ -809,6 +933,107 @@ def evaluate_program_eligibility(
                         ),
                     }
                 )
+
+    # Gate 6: Redundant MBA/PGDM check (existing MBA/PGDM degree, completed senior exec GM program at L4+, or PhD at L4+)
+    if cand_fam_canonical == "FAM_PGDM":
+        qual_deg_text = " ".join(
+            x
+            for x in (
+                student_profile.get("qualification"),
+                student_profile.get("degree_name"),
+            )
+            if x
+        )
+        qual_deg_lower = qual_deg_text.lower()
+        matched_deg = None
+        for deg_kw in ("mba", "pgdm"):
+            if _keyword_matches(qual_deg_lower, deg_kw):
+                matched_deg = deg_kw.upper()
+                break
+
+        completed_fams = student_profile.get("completed_family_ids", set())
+        pgdm_redundant_fams = set(
+            gates_cfg.get("pgdm_redundant_completed_families")
+            or PGDM_REDUNDANT_COMPLETED_FAMILIES
+        )
+        matched_exec_fams = sorted(completed_fams & pgdm_redundant_fams)
+        stu_qual_ord_g6 = student_profile.get("qualification_ordinal")
+
+        if matched_deg:
+            gate_failures.append(
+                {
+                    "gate": "redundant_mba_pgdm",
+                    "reason": (
+                        f"Redundant MBA/PGDM blocked: student already holds '{matched_deg}' "
+                        f"so {cand_code} (FAM_PGDM) is excluded."
+                    ),
+                }
+            )
+        elif highest_lvl is not None and highest_lvl >= 4 and matched_exec_fams:
+            gate_failures.append(
+                {
+                    "gate": "redundant_mba_pgdm",
+                    "reason": (
+                        f"Redundant MBA/PGDM blocked: student already completed senior executive "
+                        f"family {matched_exec_fams} at level {highest_lvl}, so {cand_code} (FAM_PGDM) is excluded."
+                    ),
+                }
+            )
+        elif highest_lvl is not None and highest_lvl >= 4 and stu_qual_ord_g6 == 4:
+            gate_failures.append(
+                {
+                    "gate": "redundant_mba_pgdm",
+                    "reason": (
+                        f"Redundant MBA/PGDM blocked: student holds a Doctorate (PhD) and already "
+                        f"completed level {highest_lvl}, so {cand_code} (FAM_PGDM) is excluded."
+                    ),
+                }
+            )
+
+    # Gate 7: Niche audience fit (config-driven, e.g. FAM_FBM restricted to founders/promoters/owners/MDs)
+    niche_gates = gates_cfg.get("niche_family_gates", {}) or {}
+    if cand_fam_canonical in niche_gates:
+        allowed_kws = [str(kw).strip().lower() for kw in (niche_gates.get(cand_fam_canonical) or []) if str(kw).strip()]
+        if allowed_kws:
+            audience_text = " ".join(
+                x
+                for x in (
+                    student_profile.get("designation"),
+                    student_profile.get("goal_text"),
+                )
+                if x
+            ).lower()
+            if not any(_keyword_matches(audience_text, kw) for kw in allowed_kws):
+                gate_failures.append(
+                    {
+                        "gate": "niche_audience_mismatch",
+                        "reason": (
+                            f"Niche audience gate: {cand_code} ({cand_fam_canonical}) is restricted to "
+                            f"designations matching {allowed_kws[:5]} "
+                            f"(student: {student_profile.get('designation')!r})."
+                        ),
+                    }
+                )
+
+    # Gate 8: Unrelated specialist-track mismatch (blocks specialist HR/Finance/Ops/PM programs when function_fit <= 0.15)
+    specialist_fns = {
+        str(f).strip().lower()
+        for f in (gates_cfg.get("specialist_target_functions") or SPECIALIST_TARGET_FUNCTIONS)
+    }
+    max_unrelated_fit = float(gates_cfg.get("unrelated_specialist_max_function_fit", 0.15))
+    if student_fn != "unknown" and cand_fn in specialist_fns:
+        fn_mult, _ = score_function_fit(student_profile, candidate_row, cfgs)
+        if fn_mult <= max_unrelated_fit:
+            gate_failures.append(
+                {
+                    "gate": "unrelated_specialist_mismatch",
+                    "reason": (
+                        f"Unrelated specialist track blocked: {cand_code} targets specialist function "
+                        f"'{cand_fn}' (function_fit={fn_mult:.2f} <= {max_unrelated_fit:.2f}) for "
+                        f"student function '{student_fn}'."
+                    ),
+                }
+            )
 
     return len(gate_failures) == 0, gate_failures, dq_warnings
 
@@ -1003,15 +1228,18 @@ def score_complement_and_novelty(
     else:
         token_overlap_ratio = 0.0
 
-    penalty_max = float(trk_cfg.get("skill_overlap_penalty_max", 0.35))
-    overlap_penalty = penalty_max * token_overlap_ratio
-    final_score = max(0.0, min(1.0, base_transition - overlap_penalty))
+    track_w = float(trk_cfg.get("track_transition_weight", 0.55))
+    novelty_w = float(trk_cfg.get("skill_novelty_weight", 0.45))
+    skill_novelty = max(0.0, min(1.0, 1.0 - token_overlap_ratio))
+    overlap_penalty = float(trk_cfg.get("skill_overlap_penalty_max", 0.35)) * token_overlap_ratio
+    final_score = max(0.0, min(1.0, track_w * base_transition + novelty_w * skill_novelty))
 
     return final_score, {
         "current_track": primary_curr_track or "unknown",
         "target_track": target_track or "unknown",
         "same_track_and_domain": same_track_and_domain,
         "base_transition": round(base_transition, 4),
+        "skill_novelty": round(skill_novelty, 4),
         "token_overlap_ratio": round(token_overlap_ratio, 4),
         "overlap_penalty": round(overlap_penalty, 4),
         "new_skills_count": new_skills_count,
@@ -1116,7 +1344,11 @@ def score_level_step(
         step = cand_lvl - highest_lvl
         ideal_target_level = min(5, highest_lvl + 1)
         level_gap = abs(cand_lvl - ideal_target_level)
-        if is_diff_fn_complement or step < 0:
+        if step == -1:
+            score = float(lvl_cfg.get("step_minus_one", 0.0))
+        elif step <= -2:
+            score = float(lvl_cfg.get("step_minus_two_or_more", 0.0))
+        elif is_diff_fn_complement:
             score = float(lvl_cfg.get("different_function_complement", 0.5))
         elif step == 1:
             score = float(lvl_cfg.get("step_plus_one", 1.0))
@@ -1125,7 +1357,7 @@ def score_level_step(
         elif step == 0:
             score = float(lvl_cfg.get("step_equal", 0.5))
         else:
-            score = float(lvl_cfg.get("step_large_jump", 0.4))
+            score = float(lvl_cfg.get("step_large_jump", 0.55))
 
     return score, {
         "completed_level": highest_lvl,
@@ -1198,8 +1430,17 @@ def score_goal_and_industry(
     goal_text = student_profile.get("goal_text")
     goal_tokens = tokenize_for_overlap(goal_text)
     if not goal_tokens:
+        if ind_status in {"matched", "mismatch"}:
+            return ind_score, {
+                "goal_active": False,
+                "industry_active": True,
+                "matched_goal_tokens": [],
+                "industry_status": ind_status,
+                "industry_score": round(ind_score, 4),
+            }
         return None, {
             "goal_active": False,
+            "industry_active": False,
             "matched_goal_tokens": [],
             "industry_status": ind_status,
             "industry_score": round(ind_score, 4),
@@ -1224,6 +1465,7 @@ def score_goal_and_industry(
 
     return combined, {
         "goal_active": True,
+        "industry_active": True,
         "matched_goal_tokens": matched,
         "goal_recall": round(goal_recall, 4),
         "industry_status": ind_status,
@@ -1338,14 +1580,15 @@ def score_candidate_program(
     lvl_val, lvl_meta = score_level_step(student_profile, candidate_row, cfgs)
     goal_val, goal_meta = score_goal_and_industry(student_profile, candidate_row, cfgs)
 
-    has_goal = goal_val is not None
-    active_weights = normalize_weights(weights, has_goal_text=has_goal, configs=cfgs)
+    factor5_active = goal_val is not None
+    has_goal = bool(goal_meta.get("goal_active", False))
+    active_weights = normalize_weights(weights, has_goal_text=factor5_active, configs=cfgs)
 
     fn_pts = fn_val * active_weights["function_fit"]
     comp_pts = comp_val * active_weights["complement_and_novelty"]
     sen_pts = sen_val * active_weights["seniority_and_experience"]
     lvl_pts = lvl_val * active_weights["level_step"]
-    goal_pts = (goal_val or 0.0) * active_weights["goal_and_industry"] if has_goal else 0.0
+    goal_pts = (goal_val or 0.0) * active_weights["goal_and_industry"] if factor5_active else 0.0
 
     total_score = round(min(100.0, max(0.0, fn_pts + comp_pts + sen_pts + lvl_pts + goal_pts)), 1)
 
@@ -1375,10 +1618,13 @@ def score_candidate_program(
             "points": round(lvl_pts, 2),
         },
         "goal_and_industry": {
-            "score_0_to_1": round(goal_val, 4) if has_goal else None,
-            "score_0_to_100": round(goal_val * 100.0, 1) if has_goal else None,
+            "score_0_to_1": round(goal_val, 4) if factor5_active else None,
+            "score_0_to_100": round(goal_val * 100.0, 1) if factor5_active else None,
             "active_weight": round(active_weights["goal_and_industry"], 2),
-            "points": round(goal_pts, 2) if has_goal else None,
+            "points": round(goal_pts, 2) if factor5_active else None,
+            "goal_active": bool(goal_meta.get("goal_active", False)),
+            "industry_active": bool(goal_meta.get("industry_active", False)),
+            "industry_status": goal_meta.get("industry_status", "neutral"),
         },
     }
 
@@ -1468,8 +1714,9 @@ def score_candidate_program(
         "complement_and_novelty_score": round(comp_val * 100.0, 1),
         "seniority_and_experience_score": round(sen_val * 100.0, 1),
         "level_step_score": round(lvl_val * 100.0, 1),
-        "goal_and_industry_score": round(goal_val * 100.0, 1) if has_goal else None,
+        "goal_and_industry_score": round(goal_val * 100.0, 1) if factor5_active else None,
         "has_goal_text": has_goal,
+        "factor5_active": factor5_active,
         "active_signals_count": active_signals_count,
         "signals_summary": signals_summary,
         "effective_weights": active_weights,

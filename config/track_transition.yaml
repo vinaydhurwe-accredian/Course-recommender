@@ -1,4 +1,4 @@
-version: "3.0.0"
+version: "4.0.0"
 
 # Career track transition scores (0.0 to 1.0)
 # 4 canonical career tracks: management, technology, leadership, technology_leadership
@@ -6,7 +6,7 @@ version: "3.0.0"
 # - technology -> leadership / management / technology_leadership high
 # - management -> leadership / technology / technology_leadership high
 # - leadership -> technology / technology_leadership high
-# - same track AND same domain is forced to 0.0 in code
+# - same track AND same domain sets track_transition = 0.0 while preserving genuine new-skill novelty
 transitions:
   technology:
     leadership: 1.0
@@ -31,4 +31,7 @@ transitions:
 
 unknown_current_track_score: 0.55
 same_track_and_same_domain_score: 0.0
+missing_skills_default_overlap: 0.25
+track_transition_weight: 0.55
+skill_novelty_weight: 0.45
 skill_overlap_penalty_max: 0.35

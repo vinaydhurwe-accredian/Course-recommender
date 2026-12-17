@@ -1,4 +1,4 @@
-version: "3.0.0"
+version: "4.2.0"
 
 scoring:
   weights:
@@ -8,7 +8,7 @@ scoring:
     level_step: 15
     goal_and_industry: 10
   min_score_threshold: 40.0
-  tie_margin: 2.0
+  tie_margin: 0.0
   top_k: 3
   max_same_track_in_top_3: 2
   track_caps:
@@ -20,6 +20,32 @@ scoring:
 
 gates:
   downgrade_tolerance: 1
+  block_l2_for_l3_plus: true
+  ai_l2_cluster:
+    - FAM_EPLAI
+    - FAM_EPGAIL
+    - FAM_EPGAAI
+  specialist_target_functions:
+    - hr
+    - finance
+    - operations
+    - project_mgmt
+  unrelated_specialist_max_function_fit: 0.15
+  pgdm_redundant_completed_families:
+    - FAM_SMP
+    - FAM_GSLP
+    - FAM_GSMP
+  niche_family_gates:
+    FAM_FBM:
+      - founder
+      - co-founder
+      - promoter
+      - owner
+      - proprietor
+      - entrepreneur
+      - managing director
+      - family business
+      - family office
 
 experience_floor:
   min_years_for_executive: 5.0
@@ -41,6 +67,8 @@ level_step_scores:
   step_plus_two: 0.75
   step_equal: 0.5
   step_large_jump: 0.55
+  step_minus_one: 0.0
+  step_minus_two_or_more: 0.0
   different_function_complement: 0.5
   unknown_completed_level: 0.5
 

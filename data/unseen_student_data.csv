@@ -1,0 +1,11 @@
+student_id,current_program_code,enrollment_status,completion_percentage,qualification,degree_name,completion_year,experience_years,designation,working_status,current_industry,previous_industry
+STU051,IIMV-EPLAI,completed,100,MBA,MBA - Operations,2010,14,Director - Supply Chain Analytics,yes,Logistics,Manufacturing
+STU052,IIM-TRICHY-CTO,in_progress,88,B.Tech,B.Tech - Electronics & Communication,2006,19,VP - Engineering,yes,Telecommunications,IT
+STU053,ACPAIL,completed,100,M.Tech,M.Tech - Data Science,2015,9,Lead Machine Learning Engineer,yes,E-commerce,BFSI
+STU054,EPGAIL,completed,100,PGDM,PGDM - Business Analytics,2012,12,Senior Manager - Growth Strategy,yes,Retail,Consulting
+STU055,IITH-EPDTI,in_progress,92,B.E.,B.E. - Information Technology,2008,16,Head of Digital Transformation,yes,BFSI,IT
+STU056,IIM-Raipur-GSLP,completed,100,CA,Chartered Accountant,2004,20,Chief Financial Officer,yes,Pharmaceuticals,Consulting
+STU057,IIML-CXO,completed,100,PhD,PhD - Biotechnology,2007,17,Senior Director - R&D,yes,Healthcare,Pharmaceuticals
+STU058,EPSLIAI,in_progress,85,MCA,MCA - Computer Applications,2014,10,Principal Product Manager,yes,IT,E-commerce
+STU059,IITH-SPM,completed,100,B.Com,B.Com - Accounting & Finance,2022,2,Junior Business Analyst,no,Energy,Education
+STU060,PGDMEx,completed,100,M.Sc,M.Sc - Statistics,2011,13,General Manager - Data Governance,yes,Automotive,Manufacturing
