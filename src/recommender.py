@@ -79,6 +79,7 @@ FAMILY_LABEL_OVERRIDES: Dict[str, str] = {
     "FAM_AI_LEADERS": "AI for Leaders",
     "FAM_AI_FOR_LEADERS": "AI for Leaders",
     "FAM_EPGAAI": "Generative & Agentic AI for Leaders",
+    "FAM_EPGAIL": "Generative AI for Leaders",
     "FAM_GENAI_LEADERS": "Generative AI for Leaders",
     "FAM_DHRL": "Digital HR Leadership",
     "FAM_SHRL": "Strategic HR Leadership",
@@ -671,7 +672,7 @@ def evaluate_program_eligibility(
         cand_dom_low = (_clean_opt_str(candidate_row.get("domain")) or "").lower()
         highest_lvl_check = student_profile.get("highest_completed_level")
         if (
-            cand_track_low in {"technical", "domain_specialist"}
+            cand_track_low in {"technology", "technology_leadership"}
             and cand_track_low in student_profile.get("known_tracks", set())
             and cand_dom_low in student_profile.get("known_domains", set())
             and highest_lvl_check is not None
@@ -694,11 +695,15 @@ def evaluate_program_eligibility(
     student_fn = student_profile.get("function", "unknown")
     highest_lvl = student_profile.get("highest_completed_level")
     downgrade_tolerance = int(weights_cfg.get("gates", {}).get("downgrade_tolerance", 1))
+    same_fn_for_downgrade = (
+        cand_fn == student_fn
+        or (student_fn == "technology" and cand_fn == "ai")
+    )
     if (
         highest_lvl is not None
         and cand_level is not None
         and student_fn != "unknown"
-        and cand_fn == student_fn
+        and same_fn_for_downgrade
         and (highest_lvl - cand_level) > downgrade_tolerance
     ):
         gate_failures.append(
@@ -909,10 +914,16 @@ def score_function_fit(
     student_fn = student_profile.get("function", "unknown")
     target_fn = (_clean_opt_str(candidate_row.get("target_function")) or "general_mgmt").lower()
     target_track = (_clean_opt_str(candidate_row.get("career_track")) or "").lower()
+    cand_level = int(float(candidate_row["level_rank"])) if pd.notna(candidate_row.get("level_rank")) else 0
 
     if student_fn == "unknown":
         mult = float(fn_cfg.get("unknown_student_function", 0.5))
-    elif target_fn == "technology" and target_track == "leadership" and student_fn != "technology":
+    elif (
+        target_fn in {"technology", "ai"}
+        and target_track == "leadership"
+        and cand_level >= 4
+        and student_fn != "technology"
+    ):
         overrides = fn_cfg.get("technology_leadership_non_tech_overrides", {})
         mult = float(overrides.get(student_fn, fn_cfg.get("default_mismatch", 0.1)))
     else:
@@ -1025,7 +1036,11 @@ def score_seniority_and_experience(
     exp_years = student_profile.get("experience_years")
 
     min_sen = int(float(candidate_row["min_seniority_level"]))
-    max_sen = int(float(candidate_row["max_seniority_level"]))
+    max_sen = (
+        int(float(candidate_row["max_seniority_level"]))
+        if pd.notna(candidate_row.get("max_seniority_level"))
+        else None
+    )
     cand_level = int(float(candidate_row["level_rank"]))
     min_exp = (
         float(candidate_row["minimum_experience_years"])
@@ -1034,13 +1049,16 @@ def score_seniority_and_experience(
     )
 
     score = 1.0
-    band_span = max_sen - min_sen
     top_band_penalty = 0.0
-    if band_span > 0 and student_sen == max_sen and cand_level < 5:
-        if band_span >= int(params.get("wide_band_min_span", 2)):
-            top_band_penalty = float(params.get("top_of_wide_band_penalty", 0.15))
-        else:
-            top_band_penalty = float(params.get("top_of_narrow_band_penalty", 0.08))
+    if max_sen is not None:
+        band_span = max_sen - min_sen
+        if band_span > 0 and student_sen == max_sen and cand_level < 5:
+            if band_span >= int(params.get("wide_band_min_span", 2)):
+                top_band_penalty = float(params.get("top_of_wide_band_penalty", 0.15))
+            else:
+                top_band_penalty = float(params.get("top_of_narrow_band_penalty", 0.08))
+    elif cand_level < 5 and (student_sen - min_sen) >= int(params.get("wide_band_min_span", 2)):
+        top_band_penalty = float(params.get("top_of_narrow_band_penalty", 0.08))
     score -= top_band_penalty
 
     over_exp_penalty = 0.0
@@ -1086,7 +1104,8 @@ def score_level_step(
     is_diff_fn_complement = (
         student_fn != "unknown"
         and target_fn != student_fn
-        and target_fn != "general_mgmt"
+        and target_fn not in {"general_mgmt", "strategy", "innovation"}
+        and not (student_fn == "technology" and target_fn == "ai")
     )
 
     if highest_lvl is None:
@@ -1238,11 +1257,11 @@ def build_template_reasons(
         reasons.append(
             f"Matches student function ({s_fn}) with program target function ({t_fn})."
         )
-    elif t_fn == "general_mgmt":
+    elif t_fn in {"general_mgmt", "strategy", "innovation"}:
         reasons.append(
-            f"Broadens student function ({s_fn}) into general management ({t_fn})."
+            f"Broadens student function ({s_fn}) into {t_fn.replace('_', ' ')}."
         )
-    elif t_fn == "technology":
+    elif t_fn in {"technology", "ai"}:
         reasons.append(
             f"Complements student function ({s_fn}) with {t_fn} capabilities."
         )
@@ -1260,10 +1279,16 @@ def build_template_reasons(
         reasons.append(f"Targets the {target_track} track (current program track unavailable).")
 
     # 3. Seniority & experience template
-    reasons.append(
-        f"Student seniority is {sen_meta['seniority_level']}; "
-        f"program needs {sen_meta['min_seniority_level']} to {sen_meta['max_seniority_level']}."
-    )
+    if sen_meta.get("max_seniority_level") is not None:
+        reasons.append(
+            f"Student seniority is {sen_meta['seniority_level']}; "
+            f"program needs {sen_meta['min_seniority_level']} to {sen_meta['max_seniority_level']}."
+        )
+    else:
+        reasons.append(
+            f"Student seniority is {sen_meta['seniority_level']}; "
+            f"program requires seniority {sen_meta['min_seniority_level']}+."
+        )
     if sen_meta.get("experience_years") is not None and sen_meta.get("minimum_experience_years") is not None:
         reasons.append(
             f"Student has {sen_meta['experience_years']:g} years experience; "
@@ -1384,7 +1409,11 @@ def score_candidate_program(
     target_function = (_clean_opt_str(candidate_row.get("target_function")) or "unknown").lower()
     level_rank = int(float(candidate_row["level_rank"]))
     min_sen = int(float(candidate_row["min_seniority_level"]))
-    max_sen = int(float(candidate_row["max_seniority_level"]))
+    max_sen = (
+        int(float(candidate_row["max_seniority_level"]))
+        if pd.notna(candidate_row.get("max_seniority_level"))
+        else None
+    )
     duration = _clean_opt_str(candidate_row.get("duration")) or "Not Specified"
 
     active_signals_count = int(student_profile.get("active_signals_count", 5 if has_goal else 4))

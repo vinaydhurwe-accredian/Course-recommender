@@ -25,12 +25,13 @@ from src.recommender import (
 ALLOWED_REASON_PATTERNS = [
     re.compile(r"^Student function is unknown; neutral function fit applied for [a-z_]+\.$"),
     re.compile(r"^Matches student function \([a-z_]+\) with program target function \([a-z_]+\)\.$"),
-    re.compile(r"^Broadens student function \([a-z_]+\) into general management \([a-z_]+\)\.$"),
+    re.compile(r"^Broadens student function \([a-z_]+\) into [a-z ]+\.$"),
     re.compile(r"^Complements student function \([a-z_]+\) with [a-z_]+ capabilities\.$"),
     re.compile(r"^Cross-function transition from [a-z_]+ to [a-z_]+\.$"),
     re.compile(r"^Moves from [a-z_]+ to [a-z_]+\.$"),
     re.compile(r"^Targets the [a-z_]+ track \(current program track unavailable\)\.$"),
     re.compile(r"^Student seniority is [1-5]; program needs [1-5] to [1-5]\.$"),
+    re.compile(r"^Student seniority is [1-5]; program requires seniority [1-5]\+\.$"),
     re.compile(r"^Student has [0-9.]+ years experience; program requires [0-9.]+\+ years\.$"),
     re.compile(r"^[0-9]+ of [0-9]+ skills are new\.$"),
     re.compile(r"^Program skills list is not specified in catalogue\.$"),
@@ -87,14 +88,17 @@ class TestLogicChecks(unittest.TestCase):
         """2. Downgrade test: a same-function student never receives a program more than downgrade_tolerance below highest completed level."""
         downgrade_tolerance = int(self.configs["weights"].get("gates", {}).get("downgrade_tolerance", 1))
         cases = [
-            # Technology leader completed level 4 (CDAIO) -> never receives level < 4 - tolerance (blocks lvl 2)
-            ("CDAIO", "VP - Technology", 14, "technology", 4),
-            # HR leader completed level 4 (CHRO) -> never receives level < 4 - tolerance (blocks lvl 2 DHRL/SHRL)
-            ("CHRO", "HR Director", 14, "hr", 4),
-            # General management leader completed level 5 (IIMV-CEO) -> never receives level < 5 - tolerance (blocks lvl 2 & 3)
-            ("IIMV-CEO", "Managing Director", 20, "general_mgmt", 5),
+            # Technology leader completed CDAIO -> never receives level < completed - tolerance (blocks lvl 2)
+            ("CDAIO", "VP - Technology", 14, "technology"),
+            # HR leader completed CHRO -> never receives level < completed - tolerance (blocks lvl 2 DHRL/SHRL)
+            ("CHRO", "HR Director", 14, "hr"),
+            # General management leader completed IIMV-CEO -> never receives level < completed - tolerance (blocks lvl 2 & 3)
+            ("IIMV-CEO", "Managing Director", 20, "general_mgmt"),
         ]
-        for prog_code, designation, exp, expected_fn, completed_lvl in cases:
+        for prog_code, designation, exp, expected_fn in cases:
+            completed_lvl = int(
+                self.programs_df[self.programs_df["program_code"] == prog_code].iloc[0]["level_rank"]
+            )
             student = pd.Series(
                 {
                     "student_id": f"LOGIC_DWN_{prog_code}",
@@ -146,13 +150,17 @@ class TestLogicChecks(unittest.TestCase):
             self.assertEqual(res["derived_fields"]["seniority_level"], 5)
 
             for cand in res["eligible_programs"]:
-                self.assertGreaterEqual(
-                    cand["max_seniority_level"],
-                    5,
-                    f"Seniority-5 student received {cand['program_code']} with max_seniority_level={cand['max_seniority_level']}",
-                )
+                self.assertGreaterEqual(5, cand["min_seniority_level"])
+                if cand.get("max_seniority_level") is not None:
+                    self.assertGreaterEqual(
+                        cand["max_seniority_level"],
+                        5,
+                        f"Seniority-5 student received {cand['program_code']} with max_seniority_level={cand['max_seniority_level']}",
+                    )
             for rec in res["recommendations"]:
-                self.assertGreaterEqual(rec["max_seniority_level"], 5)
+                self.assertGreaterEqual(5, rec["min_seniority_level"])
+                if rec.get("max_seniority_level") is not None:
+                    self.assertGreaterEqual(rec["max_seniority_level"], 5)
 
     def test_4_novelty_check_high_overlap_scores_lower_than_low_overlap(self) -> None:
         """4. Novelty test: for the same student, high skill overlap scores lower than low overlap

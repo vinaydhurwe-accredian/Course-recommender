@@ -1,0 +1,76 @@
+Student,Current program,Status,Profile,Expert pick,Reviewer
+STU001,IIMV-EPLAI: IIM-V | AI leadership,completed (100%),"Senior Manager - Digital Transformation, 15 yrs, BFSI; MBA","CDAIO: IIM-V | Chief Digital & AI Officer	[Officer-level digital and AI leadership:builds on the AI leadership program he completed]
+EPSL: XLRI | Strategy & leadership	[Adds formal strategy and leadership, which his AI-only path lacks]	
+CFO: IIM-V | CFO program	[Finance MBA in BFSI; adds finance leadership (pivot option, not his current role)]
+",
+STU002,IIM-TRICHY-CTO: IIM Trichy | CTO,completed (100%),"Chief Technology Officer, 18 yrs, IT; B.Tech","
+CDAIO: IIM-V | Chief Digital & AI Officer         [Moves from technology to enterprise digital and AI leadership; CTO program already done]        
+IIM-Raipur-GSLP: IIM Raipur | Global senior leadership        [Cross-functional CXO leadership; pick one institute for this family (IIM-V GSL is the alternative) ]        
+IIMV-EAGL: IIM-V | GenAI for business leaders        [Optional, only if he leans toward GenAI; not a repeat of the CTO content]
+",
+STU003,ACPAIL: IIT Kanpur | AI for leaders,completed (100%),"Head of AI Engineering, 10 yrs, IT; M.Tech","CTO : IIM-TRICHY-CTO: IIM Trichy | CTO [Natural step for head of ai engineering]
+CDAIO: IIM-V | Chief Digital & AI Officer         [Natural step for a Head of AI Engineering: governance, data strategy and officer-level leadership
+]
+EPSL: XLRI | Strategy & leadership        Business strategy and leadership; avoids more AI content        
+",
+STU004,EPGAIL: SP Jain | GenAI & agentic AI,completed (100%),"VP - Business Strategy, 13 yrs, Consulting; MBA","EPSL: XLRI | Strategy & leadership        Formal strategy for a VP Business Strategy; GenAI already done        
+CDAIO: IIM-V | Chief Digital & AI Officer        Extends GenAI into enterprise digital and AI governance        
+IITH-EPDTI: IIT-H | Design thinking & innovation        Innovation concept he has not covered; lower level, so optional
+",
+STU005,IITH-EPDTI: IIT-H | Design thinking & innovation,completed (100%),"Director - Innovation, 16 yrs, Manufacturing; MBA","IIM-v-Ceo: IIM v | Ceo program        Manufacturing domain fit; execution and operations        
+SMP: IIM-V | Senior management        Broad senior management; 16 years meets the 10+ minimum
+IIMV-EPLAI: IIM-V | AI leadership        AI is his main gap
+",
+STU006,IITH-SPM: IIT-H | Strategic project mgmt,completed (100%),"Senior Project Manager, 16 yrs, Infrastructure; B.Tech","IIM-Kashipur-COO: IIM Kashipur | COO program        Infrastructure and execution background; avoids repeating project management        
+SMP: IIM-V | Senior management        Moves from project leadership to general management     
+  IIMV-EPLAI: IIM-V | AI leadership        AI leadership, a topic he has not studied",
+STU008,IIML-CXO: IIM Lucknow | CHRO,completed (100%),"Chief Human Resources Officer, 20 yrs, BFSI; MBA","IIMV-EPLAI: IIM-V | AI leadership        AI for HR leaders; the CHRO program is done        
+GSL: IIM-V | Global senior leadership        Cross-functional leadership beyond HR (CXO pathway)        
+ DHRL : XLRI | Digital HR Leadership Program  [incase pivoting in same hr ]
+",
+STU011,IIM-Ranchi-EPGAAI: IIM Ranchi | GenAI & agentic AI,completed (100%),"Technology Program Director, 10 yrs, IT; MCA","CTO
+CDAIO
+GSLP with CTO specialisation ",
+STU012,IIMV-EAGL: IIM-V | GenAI for business leaders,completed (100%),"VP - Digital Business, 17 yrs, Consulting; MBA","IIMV GSLP with CBO 
+IIMV CDAIO ",
+STU013,CDAIO: IIM-V | Chief Digital & AI Officer,completed (100%),"Chief Data & Analytics Officer, 19 yrs, BFSI; PhD","Not sure if anything will be suitable to him 
+IIMV CEO can be tried",
+STU014,DHRL: XLRI | Digital HR & people analytics,completed (100%),"HR Director, 11 yrs, IT; MBA","CHRO IIMR IIML 
+IIMR SHRL",
+STU015,SHRL: XLRI | Strategic HR leadership,completed (100%),"Senior HR Business Partner, 8 yrs, Pharmaceuticals; MA","
+SMP IIM Bodhgaya
+DHRL XLRI
+S&L as he has less year of exp and is from pharmaceutical background package will be less",
+STU016,SMP: IIM-V | Senior management,completed (100%),"Senior Vice President, 16 yrs, BFSI; MBA","CFO program IIMR IIMV  
+GSLP with CFO specialisation, not specified here he is SVP of which domain so taking in general that he is SVP of Finance, ",
+STU019,GAL-C1: IIT Jammu | GenAI for leaders,completed (100%),"AI Product Manager, 6 yrs, IT; B.Tech","1) CDAIO IIM Lucknow
+2) GSLP IIM Visakhapatnam",
+STU024,IIMV-CEO: IIM-V | CEO program,completed (100%),"Chief Operating Officer, 23 yrs, Healthcare; MBA","1) IIT Kanpur E&ICT EPLAI
+2) GenAI & Agentic AI IIM Ranchi
+3) GSLP IIMV",
+STU025,IIML-CDAP: IIM Lucknow | CDAIO,completed (100%),"Chief Digital Transformation Officer, 9 yrs, BFSI; M.Tech","1) GenAI & Agentic AI SP Jain Global
+2) PGDM IIM Kashipur",
+STU027,IIM-Ranchi-EPLAI: IIM Ranchi | Leadership with AI,completed (100%),"AI Transformation Lead, 11 yrs, Consulting; MBA","1) CDAIO IIML
+2) GSLP IIM Raipur
+3) SMP IIMV
+4) S&L XLRI",
+STU028,IIM-Ranchi-SL: IIM Ranchi | Strategy & leadership,completed (100%),"Director - Corporate Strategy, 18 yrs, Energy; MBA","1) GSLP IIMV
+2)SMP IIM Bodh Gaya",
+STU029,IIMR-SM: IIM Ranchi | Senior management,completed (100%),"Senior Management Consultant, 16 yrs, Consulting; MBA","1) GSLP IIMV
+2) S&L XLRI",
+STU033,CFO: IIM-V | CFO program,in_progress (91%),"Chief Financial Officer, 22 yrs, BFSI; CA","1) IIMV GSLP
+2) IIMV EPLAI",
+STU035,IIM-Kashipur-COO: IIM Kashipur | COO program,in_progress (98%),"Chief Operating Officer, 19 yrs, Automotive; B.Tech","1) IIMV EPLAI
+2) IIMV CEO
+3) IIMV GSLP",
+STU039,EPGAIL: SP Jain | GenAI & agentic AI,in_progress (95%),"Regional Business Head, 15 yrs, Retail; MBA","1) IIMV GSLP
+2) IIMV CEO",
+STU041,CDAIO: IIM-V | Chief Digital & AI Officer,in_progress (82%),"Data Scientist, 3 yrs, IT; M.Sc","he is not eligible for CDAIO program , Sample set is not valid",
+STU042,DHRL: XLRI | Digital HR & people analytics,in_progress (87%),"Project Manager, 7 yrs, Manufacturing; MBA","IITK PMT , IITH SPMT ",
+STU043,SMP: IIM-V | Senior management,in_progress (91%),"Finance Director, 10 yrs, Pharmaceuticals; MBA","CFO IIMR  
+",
+STU045,LAI-C1: IIT Jammu | Leadership with AI,in_progress (98%),"Software Developer, 2 yrs, IT; B.E.",,
+STU046,PCAIL: SP Jain | AI for leaders,in_progress (82%),"HR Manager, 6 yrs, BFSI; MBA","IIMR SHRL , DHRL ",
+STU047,IIMV-CEO: IIM-V | CEO program,in_progress (87%),"Recent Graduate, 0 yrs, n/a; B.Com","not a valid customer , not eligible , spjain AI programs ",
+STU048,IIML-CDAP: IIM Lucknow | CDAIO,in_progress (91%),"Business Intelligence Analyst, 4 yrs, Consulting; M.Sc",,
+STU050,CHRO: IIM-V | CHRO program,in_progress (98%),"Head - People & Culture, 9 yrs, IT; MBA",he will not go for any management program we can try pitching him IIMV GenAI for business leaders program,

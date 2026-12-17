@@ -703,22 +703,66 @@ How Recommendations Are Scored &mdash; ProgramMatch AI 5-Factor Model (100 Point
         w_sen_label = f"{sen_max_pts:.1f} pts"
         w_lvl_label = f"{lvl_max_pts:.1f} pts"
 
+        # Concise 1-line factual detail for each weighted factor box
+        attrs_used = rec.get("student_attributes_used", {}) or {}
+        stu_fn_disp = str(attrs_used.get("function") or "unknown").replace("_", " ").title()
+        tgt_fn_disp = str(rec.get("target_function") or "general_mgmt").replace("_", " ").title()
+        fn_detail = html.escape(f"{stu_fn_disp} → {tgt_fn_disp}")
+
+        known_tracks = attrs_used.get("known_tracks") or []
+        curr_trk_disp = str(known_tracks[0]).replace("_", " ").title() if known_tracks else "Current"
+        tgt_trk_disp = str(rec.get("career_track") or "unknown").replace("_", " ").title()
+        comp_detail = html.escape(f"{curr_trk_disp} → {tgt_trk_disp}")
+
+        stu_sen_val = attrs_used.get("seniority_level")
+        prog_min_sen = rec.get("min_seniority_level")
+        prog_min_exp = rec.get("minimum_experience_years")
+        sen_parts = []
+        if stu_sen_val is not None and prog_min_sen is not None:
+            sen_parts.append(f"Sen {stu_sen_val} (req {prog_min_sen}+)")
+        if prog_min_exp is not None:
+            sen_parts.append(f"Exp req {float(prog_min_exp):g}+ yrs")
+        sen_detail = html.escape(" · ".join(sen_parts) if sen_parts else "Seniority & exp fit")
+
+        comp_lvl_val = attrs_used.get("highest_completed_level")
+        prog_lvl_val = rec.get("level_rank")
+        if comp_lvl_val is not None and prog_lvl_val is not None:
+            lvl_detail = html.escape(f"Completed Lvl {comp_lvl_val} → Lvl {prog_lvl_val}")
+        else:
+            lvl_detail = html.escape(f"Target Level {prog_lvl_val}" if prog_lvl_val is not None else "Level progression")
+
+        ind_status = str(rec.get("industry_status") or "neutral").strip().lower()
+        ind_score_01 = float(rec.get("industry_score", 0.5) if rec.get("industry_score") is not None else 0.5)
+        ind_score_pct = min(100.0, max(0.0, ind_score_01 * 100.0))
+        ind_label_map = {"matched": "Matched", "neutral": "Neutral", "mismatch": "Low Match"}
+        ind_label = ind_label_map.get(ind_status, ind_status.title())
+
         if rec_has_goal:
-            gol_contrib = float(fb.get("goal_and_industry", {}).get("points", float(gol_score) * 0.10))
+            gol_max_pts = float(fb.get("goal_and_industry", {}).get("active_weight", 10.0))
+            gol_contrib = float(fb.get("goal_and_industry", {}).get("points", float(gol_score) * gol_max_pts / 100.0))
             goal_subcard_html = (
                 '<div class="score-subcard">'
-                '<div class="score-subcard-label">5. Goal &amp; Industry &mdash; 10.0 pts</div>'
-                f'<div class="score-subcard-val">{float(gol_score):.1f} / 100 '
-                f'<span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({gol_contrib:.1f} / 10.0 pts)</span></div>'
+                '<div class="score-subcard-top">'
+                '<div class="score-subcard-label">5. Goal &amp; Industry</div>'
+                f'<span class="score-weight-pill">{gol_max_pts:.1f} pts</span>'
+                '</div>'
+                f'<div class="score-subcard-val">{gol_contrib:.1f} / {gol_max_pts:.1f} pts '
+                f'<span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({float(gol_score):.0f}%)</span></div>'
+                f'<div class="score-subcard-meta">Goal active &middot; Industry: {html.escape(ind_label)}</div>'
                 f'<div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, float(gol_score)))}%;"></div></div>'
                 '</div>'
             )
         else:
             goal_subcard_html = (
                 '<div class="score-subcard" style="background: #F8FAFC; border: 1px dashed #CBD5E1;">'
-                '<div class="score-subcard-label">5. Goal &amp; Industry &mdash; 10 pts (Redistributed)</div>'
-                f'<div class="score-subcard-val" style="font-size: 0.85rem; color: #475569;">Redistributed ({card_signals_label})</div>'
-                '<div class="score-bar-track"><div class="score-bar-fill" style="width: 0%;"></div></div>'
+                '<div class="score-subcard-top">'
+                '<div class="score-subcard-label">5. Goal &amp; Industry</div>'
+                '<span class="score-weight-pill score-weight-pill-muted">10 pts &rarr; 1&ndash;4</span>'
+                '</div>'
+                f'<div class="score-subcard-val" style="font-size: 0.9rem; color: #334155;">Industry: {html.escape(ind_label)} '
+                f'<span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({ind_score_pct:.0f}%)</span></div>'
+                '<div class="score-subcard-meta">No goal text &mdash; 10 pts shared across Factors 1&ndash;4</div>'
+                f'<div class="score-bar-track"><div class="score-bar-fill" style="width: {ind_score_pct:.0f}%; background: #94A3B8;"></div></div>'
                 '</div>'
             )
 
@@ -786,23 +830,39 @@ How Recommendations Are Scored &mdash; ProgramMatch AI 5-Factor Model (100 Point
 </div>
 <div class="score-breakdown-grid">
 <div class="score-subcard">
-<div class="score-subcard-label">1. Function Fit &mdash; {w_fn_label}</div>
-<div class="score-subcard-val">{fn_score:.1f} / 100 <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({fn_contrib:.1f} / {fn_max_pts:.1f} pts)</span></div>
+<div class="score-subcard-top">
+<div class="score-subcard-label">1. Function Fit</div>
+<span class="score-weight-pill">{w_fn_label}</span>
+</div>
+<div class="score-subcard-val">{fn_contrib:.1f} / {fn_max_pts:.1f} pts <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({fn_score:.0f}%)</span></div>
+<div class="score-subcard-meta">{fn_detail}</div>
 <div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, fn_score))}%;"></div></div>
 </div>
 <div class="score-subcard">
-<div class="score-subcard-label">2. Complement &amp; Novelty &mdash; {w_comp_label}</div>
-<div class="score-subcard-val">{comp_score:.1f} / 100 <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({comp_contrib:.1f} / {comp_max_pts:.1f} pts)</span></div>
+<div class="score-subcard-top">
+<div class="score-subcard-label">2. Complement &amp; Novelty</div>
+<span class="score-weight-pill">{w_comp_label}</span>
+</div>
+<div class="score-subcard-val">{comp_contrib:.1f} / {comp_max_pts:.1f} pts <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({comp_score:.0f}%)</span></div>
+<div class="score-subcard-meta">{comp_detail}</div>
 <div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, comp_score))}%;"></div></div>
 </div>
 <div class="score-subcard">
-<div class="score-subcard-label">3. Seniority &amp; Experience &mdash; {w_sen_label}</div>
-<div class="score-subcard-val">{sen_score:.1f} / 100 <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({sen_contrib:.1f} / {sen_max_pts:.1f} pts)</span></div>
+<div class="score-subcard-top">
+<div class="score-subcard-label">3. Seniority &amp; Experience</div>
+<span class="score-weight-pill">{w_sen_label}</span>
+</div>
+<div class="score-subcard-val">{sen_contrib:.1f} / {sen_max_pts:.1f} pts <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({sen_score:.0f}%)</span></div>
+<div class="score-subcard-meta">{sen_detail}</div>
 <div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, sen_score))}%;"></div></div>
 </div>
 <div class="score-subcard">
-<div class="score-subcard-label">4. Level Step &mdash; {w_lvl_label}</div>
-<div class="score-subcard-val">{lvl_score:.1f} / 100 <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({lvl_contrib:.1f} / {lvl_max_pts:.1f} pts)</span></div>
+<div class="score-subcard-top">
+<div class="score-subcard-label">4. Level Step</div>
+<span class="score-weight-pill">{w_lvl_label}</span>
+</div>
+<div class="score-subcard-val">{lvl_contrib:.1f} / {lvl_max_pts:.1f} pts <span style="font-size: 0.78rem; font-weight: 500; color: #64748B;">({lvl_score:.0f}%)</span></div>
+<div class="score-subcard-meta">{lvl_detail}</div>
 <div class="score-bar-track"><div class="score-bar-fill" style="width: {min(100.0, max(0.0, lvl_score))}%;"></div></div>
 </div>
 {goal_subcard_html}

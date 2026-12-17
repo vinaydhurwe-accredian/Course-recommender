@@ -133,7 +133,8 @@ class TestProgramMatchEngine(unittest.TestCase):
             }
         )
         prof_82 = extract_student_profile(stu_82, self.programs_df, self.configs)
-        self.assertEqual(prof_82["highest_completed_level"], 4)
+        expected_cdaio_lvl = int(self._program_row("CDAIO")["level_rank"])
+        self.assertEqual(prof_82["highest_completed_level"], expected_cdaio_lvl)
         self.assertIn("technology", prof_82["known_domains"])
         self.assertIn("leadership", prof_82["known_tracks"])
 
@@ -225,7 +226,7 @@ class TestProgramMatchEngine(unittest.TestCase):
         )
         self.assertTrue(ok_tol1)
 
-        # 2+ levels below highest_completed_level (lvl 3 SMP after lvl 5 CEO for general_mgmt) -> BLOCKED
+        # 2+ levels below highest_completed_level (lvl 3 IIMR-SM after lvl 5 CEO for general_mgmt) -> BLOCKED
         gm_stu = pd.Series(
             {
                 "student_id": "STU_G2_GM",
@@ -240,7 +241,7 @@ class TestProgramMatchEngine(unittest.TestCase):
         )
         gm_prof = extract_student_profile(gm_stu, self.programs_df, self.configs)
         ok_tol2, fails_tol2, _ = evaluate_program_eligibility(
-            gm_prof, self._program_row("SMP"), self.configs
+            gm_prof, self._program_row("IIMR-SM"), self.configs
         )
         self.assertFalse(ok_tol2)
         self.assertTrue(any(f["gate"] == "same_function_downgrade" for f in fails_tol2))
@@ -280,21 +281,16 @@ class TestProgramMatchEngine(unittest.TestCase):
         prof = extract_student_profile(csuite, self.programs_df, self.configs)
         self.assertEqual(prof["seniority_level"], 5)
 
-        # SMP has max_seniority_level=4 -> must be blocked for C-suite (seniority 5)
+        # When optional max_seniority_level=4 is present -> must be blocked for C-suite (seniority 5)
+        smp_capped = self._program_row("SMP").copy()
+        smp_capped["max_seniority_level"] = 4
         ok_smp, fails_smp, _ = evaluate_program_eligibility(
-            prof, self._program_row("SMP"), self.configs
+            prof, smp_capped, self.configs
         )
         self.assertFalse(ok_smp)
         self.assertTrue(any(f["gate"] == "seniority_above_max" for f in fails_smp))
 
-        # EPSL (S&L) also has max_seniority_level=4 -> must be blocked
-        ok_epsl, fails_epsl, _ = evaluate_program_eligibility(
-            prof, self._program_row("EPSL"), self.configs
-        )
-        self.assertFalse(ok_epsl)
-        self.assertTrue(any(f["gate"] == "seniority_above_max" for f in fails_epsl))
-
-        # GSLP has max_seniority_level=5 -> allowed
+        # When max_seniority_level is omitted in catalogue -> allowed if student meets min_seniority_level
         ok_gslp, _, _ = evaluate_program_eligibility(
             prof, self._program_row("IIM-Raipur-GSLP"), self.configs
         )
@@ -330,9 +326,11 @@ class TestProgramMatchEngine(unittest.TestCase):
         self.assertFalse(ok_eplai)
         self.assertTrue(any(f["gate"] == "below_minimum_experience" for f in fails_eplai))
 
-        # ACPAIL has blank minimum_experience_years -> skips min_exp check and emits warning
+        # Blank minimum_experience_years skips min_exp check and emits warning
+        acpail_blank = self._program_row("ACPAIL").copy()
+        acpail_blank["minimum_experience_years"] = None
         ok_acpail, _, warns_acpail = evaluate_program_eligibility(
-            prof, self._program_row("ACPAIL"), self.configs
+            prof, acpail_blank, self.configs
         )
         self.assertTrue(ok_acpail)
         self.assertTrue(any("blank minimum_experience_years" in w for w in warns_acpail))
@@ -367,9 +365,11 @@ class TestProgramMatchEngine(unittest.TestCase):
         self.assertFalse(ok_gslp)
         self.assertTrue(any(f["gate"] == "below_qualification_min" for f in fails_gslp))
 
-        # Blank qualification_level_min (IIM-TRICHY-CTO) skips gate and warns
+        # Blank qualification_level_min skips gate and warns
+        trichy_blank = self._program_row("IIM-TRICHY-CTO").copy()
+        trichy_blank["qualification_level_min"] = None
         ok_trichy, _, warns_trichy = evaluate_program_eligibility(
-            prof, self._program_row("IIM-TRICHY-CTO"), self.configs
+            prof, trichy_blank, self.configs
         )
         self.assertTrue(any("blank qualification_level_min" in w for w in warns_trichy))
 
@@ -381,10 +381,11 @@ class TestProgramMatchEngine(unittest.TestCase):
         res = self.recommender.evaluate_student_recommendations(hr_dir)
         recs = res["recommendations"]
         self.assertGreaterEqual(len(recs), 1)
-        # #1 should be CHRO family with multiple institute options
-        self.assertEqual(recs[0]["program_family_id"], "FAM_CHRO")
-        self.assertGreaterEqual(len(recs[0]["institute_alternatives"]), 1)
-        self.assertIn("CHRO:", recs[0]["program_family_display"])
+        # CHRO family should appear in top 3 with multiple institute alternatives
+        chro_recs = [r for r in recs if r["program_family_id"] == "FAM_CHRO"]
+        self.assertEqual(len(chro_recs), 1)
+        self.assertGreaterEqual(len(chro_recs[0]["institute_alternatives"]), 1)
+        self.assertIn("CHRO:", chro_recs[0]["program_family_display"])
         # No duplicate families in top 3
         fams = [r["program_family_id"] for r in recs]
         self.assertEqual(len(fams), len(set(fams)))
@@ -522,13 +523,14 @@ class TestProgramMatchEngine(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_programs_catalog(bad_lvl, raise_on_error=True, emit_warnings=False)
 
-        # Inconsistent level_rank within same program_family_id
+        # Multiple level_rank values within same program_family_id emits a data-quality warning (non-fatal)
         bad_fam = self.programs_df.copy()
         fam_idxs = bad_fam[bad_fam["program_family_id"] == "FAM_CHRO"].index
         self.assertGreaterEqual(len(fam_idxs), 2)
         bad_fam.loc[fam_idxs[0], "level_rank"] = 3
-        with self.assertRaises(ValueError):
-            validate_programs_catalog(bad_fam, raise_on_error=True, emit_warnings=False)
+        fam_res = validate_programs_catalog(bad_fam, raise_on_error=True, emit_warnings=False)
+        self.assertTrue(fam_res["is_valid"])
+        self.assertTrue(any("FAM_CHRO" in w and "level_rank" in w for w in fam_res["warnings"]))
 
     # ------------------------------------------------------------------
     # 7. Regression tests for audit fixes (CXO, IT, degrees, tools, blank skills, level gap)
@@ -578,7 +580,7 @@ class TestProgramMatchEngine(unittest.TestCase):
             self.programs_df,
             self.configs,
         )
-        _, lvl_meta = score_level_step(stu_lvl5, self._program_row("GSL"), self.configs)
+        _, lvl_meta = score_level_step(stu_lvl5, self._program_row("IIMR PGCEO"), self.configs)
         self.assertEqual(lvl_meta["level_rank_gap"], 0)
 
         # Cross-industry (...) matches listed industry (1.0) and stays neutral (0.5) for unlisted

@@ -46,6 +46,58 @@ CANONICAL_PROGRAM_COLUMN_ALIASES = {
     "min seniority level": "min_seniority_level",
 }
 
+CANONICAL_CAREER_TRACK_ALIASES = {
+    "management": "management",
+    "business_strategy": "management",
+    "business strategy": "management",
+    "domain_specialist": "management",
+    "domain specialist": "management",
+    "technology": "technology",
+    "technical": "technology",
+    "leadership": "leadership",
+    "technology_leadership": "technology_leadership",
+    "technical_leadership": "technology_leadership",
+    "technology and leadership": "technology_leadership",
+    "technology & leadership": "technology_leadership",
+    "tech_leadership": "technology_leadership",
+}
+
+CANONICAL_TARGET_FUNCTION_ALIASES = {
+    "ai": "ai",
+    "general management": "general_mgmt",
+    "general_management": "general_mgmt",
+    "general_mgmt": "general_mgmt",
+    "hr": "hr",
+    "project management": "project_mgmt",
+    "project_management": "project_mgmt",
+    "project_mgmt": "project_mgmt",
+    "strategy": "strategy",
+    "technology": "technology",
+    "finance": "finance",
+    "operations": "operations",
+    "innovation": "innovation",
+}
+
+
+def normalize_career_track(value: object) -> Any:
+    """Normalize career_track into one of the 4 canonical tracks when recognized."""
+    if pd.isna(value) or value is None:
+        return pd.NA
+    raw = re.sub(r"\s+", " ", str(value).strip().rstrip(";,").strip().lower())
+    if not raw:
+        return pd.NA
+    return CANONICAL_CAREER_TRACK_ALIASES.get(raw, raw)
+
+
+def normalize_target_function(value: object) -> Any:
+    """Normalize target_function into one of the canonical program target functions."""
+    if pd.isna(value) or value is None:
+        return pd.NA
+    raw = re.sub(r"\s+", " ", str(value).strip().rstrip(";,").strip().lower())
+    if not raw:
+        return pd.NA
+    return CANONICAL_TARGET_FUNCTION_ALIASES.get(raw, raw)
+
 
 def get_programs_csv_path() -> Path:
     """Resolve the program catalogue CSV path (supports Programs.csv and programs.csv)."""
@@ -302,15 +354,11 @@ def clean_programs_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     ]
     df = convert_numeric_columns(df, numeric_cols)
 
-    # Normalize career_track and target_function (lowercase, strip punctuation/whitespace)
+    # Normalize career_track and target_function into canonical taxonomy values
     if "career_track" in df.columns:
-        df["career_track"] = df["career_track"].apply(
-            lambda x: str(x).strip().rstrip(";,").strip().lower() if pd.notna(x) else pd.NA
-        )
+        df["career_track"] = df["career_track"].apply(normalize_career_track)
     if "target_function" in df.columns:
-        df["target_function"] = df["target_function"].apply(
-            lambda x: str(x).strip().rstrip(";,").strip().lower() if pd.notna(x) else pd.NA
-        )
+        df["target_function"] = df["target_function"].apply(normalize_target_function)
 
     # Multi-value parsed lists
     multi_value_cols = ["target_roles", "target_industries", "skills_covered", "domain"]

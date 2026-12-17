@@ -16,8 +16,8 @@ GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
 
 # Data File Paths
 DATA_DIR = BASE_DIR / os.getenv("DATA_DIR", "data")
-PROGRAMS_FILE = DATA_DIR / "Programs.csv"
-PROGRAMS_LOWER_FALLBACK_FILE = DATA_DIR / "programs.csv"
+PROGRAMS_FILE = DATA_DIR / "programs.csv"
+PROGRAMS_LOWER_FALLBACK_FILE = DATA_DIR / "Programs.csv"
 STUDENTS_FILE = DATA_DIR / "students.csv"
 # Fallback support if students file is named students_data.csv
 STUDENTS_DATA_FALLBACK_FILE = DATA_DIR / "students_data.csv"

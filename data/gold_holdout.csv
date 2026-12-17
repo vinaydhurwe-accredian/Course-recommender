@@ -1,0 +1,44 @@
+Student,Current program,Status,Profile,Expert pick,Reviewer
+STU007,IIM-Raipur-GSLP: IIM Raipur | Global senior leadership,completed (100%),"General Manager - Operations, 17 yrs, Manufacturing; MBA","IIM-Kashipur-COO: IIM Kashipur | COO program        Infrastructure and execution background; avoids repeating project management
+        SMP: IIM-V | Senior management        Moves from project leadership to general management        
+IIMV-EPLAI: IIM-V | AI leadership        AI leadership, a topic he has not studied
+",
+STU009,PGDMEx: IIM-V | PGDM for executives,completed (100%),"Business Unit Head, 21 yrs, Retail; PGDM","IIMV-CEO: IIM-V | CEO program        Business unit head moving to enterprise leadership; PGDM done        
+IIMV-EPLAI: IIM-V | AI leadership        AI leadership, missing from his path        
+IIM-Kashipur-COO: IIM Kashipur | COO program        Operations depth for retail and supply chain
+",
+STU010,"EPSLIAI: IIM-V | Strategy, leadership & innovation in AI",completed (100%),"Director - Data & Analytics, 12 yrs, BFSI; MBA","CDAIO: IIM-V | Chief Digital & AI Officer	Director of Data & Analytics in BFSI; natural officer-level step (IIM Lucknow CDAIO is the alternative)	
+SMP: IIM-V | Senior management	Broadens to general management; strategy and AI already done	
+CFO: IIM-V | CFO program	BFSI and finance fit; includes machine learning for finance
+",
+STU017,EPSL: XLRI | Strategy & leadership,completed (100%),"Learning & Development Head, 12 yrs, IT; MBA","CHRO IIML IIMR.   
+GenAI Agentic AI program from IIMR , SPJAIN",
+STU018,XLRIJ-EDPGSM: XLRI | Global senior management,completed (100%),"Director - Operations, 17 yrs, Retail; PGDM",not sure but he can go for IIMK COO program ,
+STU020,LAI-C1: IIT Jammu | Leadership with AI,completed (100%),"VP - Technology, 18 yrs, Telecommunications; MBA",1) IIM-V CTO Program – natural step from VP Technology to CTO; 2) IIM-V CEO Program – wider general management; 3) IIM-V CDAIO – adds a data/AI officer track,
+STU021,PCAIL: SP Jain | AI for leaders,completed (100%),"Head - Data Science, 12 yrs, Consulting; MBA","1) CDAIO IIM Lucknow
+2) Technology Leadership & Innovation IIT Madras Pravartak",
+STU022,IIML-EPSPML: IIM Lucknow | Strategic project mgmt & leadership,completed (100%),"Program Management Director, 13 yrs, IT; MBA","1) IIT Kanpur EPLAI
+2) XLRI GSMP
+3) IIMV GSLP",
+STU023,IIMA-SMP: IIM Amritsar | Senior management,completed (100%),"Chief Financial Controller, 19 yrs, Manufacturing; MBA","1) GSLP IIMV (w CFO specialisation)
+2) CFO IIMV
+3) IIT Kanpur EPLAI 
+4) SP Jain Global GenAI & Agentic AI",
+STU026,IIMV-CTO: IIM-V | CTO program,completed (100%),"Chief Technology Officer, 20 yrs, Telecommunications; B.Tech","1) CDAIO IIML
+2) GSLP IIM Raipur",
+STU030,CHRO: IIM-V | CHRO program,completed (100%),"Group CHRO, 22 yrs, Manufacturing; MBA","1) IIMV EPLAI
+2) IIMS EPLAi",
+STU031,IIMV-EPPMT: IIM-V | Project management,in_progress (82%),"Head - Project Management Office, 13 yrs, Infrastructure; B.Tech",1) IIML SPM&L,
+STU032,EPLAI: SP Jain | Leadership with AI,in_progress (87%),"Head - Business Transformation, 14 yrs, FMCG; MBA","1) IIML CDAIO
+2) IIMV CTO",
+STU034,GSL: IIM-V | Global senior leadership,in_progress (95%),"Group Strategy Leader, 17 yrs, Logistics; MBA","1) IIMV CEO
+2) IIMR CEO",
+STU036,IIMR-CHRO: IIM Ranchi | CHRO,in_progress (82%),"Chief Human Resources Officer, 18 yrs, IT; MBA","1) IIMV EPLAI
+2) IIMS EPLAi",
+STU037,IIMV-EPLAI: IIM-V | AI leadership,in_progress (87%),"Finance Business Partner, 8 yrs, BFSI; MBA","1) IIMV CFO
+2) IIMR CFO",
+STU038,ACPAIL: IIT Kanpur | AI for leaders,in_progress (91%),"Senior Software Engineer, 5 yrs, IT; B.Tech","1) IIMS SLA&I
+2) IITM TL&I",
+STU040,IIMV-EAGL: IIM-V | GenAI for business leaders,in_progress (98%),"Talent Management Head, 13 yrs, Healthcare; MBA","CHRO IIMR , IIMR SHRL ",
+STU044,GAL-C1: IIT Jammu | GenAI for leaders,in_progress (95%),"Product Manager, 5 yrs, E-commerce; MBA","IIMR SMP   , S&L AI ",
+STU049,IIMV-CTO: IIM-V | CTO program,in_progress (95%),"Managing Director, 21 yrs, Manufacturing; MBA","IIMV CDAIO , IIMV CEO program",

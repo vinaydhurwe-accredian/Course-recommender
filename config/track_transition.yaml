@@ -1,31 +1,33 @@
-version: "2.0.0"
+version: "3.0.0"
 
 # Career track transition scores (0.0 to 1.0)
+# 4 canonical career tracks: management, technology, leadership, technology_leadership
 # Encodes complement-not-repeat:
-# - technical -> leadership / business_strategy high
-# - domain_specialist / leadership -> technical (AI) high
+# - technology -> leadership / management / technology_leadership high
+# - management -> leadership / technology / technology_leadership high
+# - leadership -> technology / technology_leadership high
 # - same track AND same domain is forced to 0.0 in code
 transitions:
-  technical:
+  technology:
     leadership: 1.0
-    business_strategy: 0.90
-    domain_specialist: 0.20
-    technical: 0.15
-  domain_specialist:
-    technical: 1.0
-    leadership: 0.70
-    business_strategy: 0.65
-    domain_specialist: 0.55
-  business_strategy:
+    management: 0.90
+    technology_leadership: 0.85
+    technology: 0.15
+  technology_leadership:
     leadership: 0.95
-    technical: 0.85
-    domain_specialist: 0.20
-    business_strategy: 0.25
+    management: 0.85
+    technology_leadership: 0.30
+    technology: 0.15
+  management:
+    leadership: 0.95
+    technology: 0.90
+    technology_leadership: 0.85
+    management: 0.35
   leadership:
-    technical: 0.95
+    technology: 0.95
+    technology_leadership: 0.90
     leadership: 0.75
-    business_strategy: 0.55
-    domain_specialist: 0.20
+    management: 0.55
 
 unknown_current_track_score: 0.55
 same_track_and_same_domain_score: 0.0

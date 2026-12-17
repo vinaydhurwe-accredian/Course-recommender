@@ -22,16 +22,18 @@ took, the app follows expert counselling rules:
 ----------------------------------------------------------------------
 
 The app reads only two files in the `data/` folder:
-1. `Programs.csv` (the course catalogue): lists every program's code, name,
-   institute, program family, domain, career track, target job function,
-   level (1 to 5), seniority range (1 to 5), minimum experience years,
-   minimum qualification, skills covered, and duration.
+1. `programs.csv` (the course catalogue): lists every program's code, name,
+   institute, program family, domain, career track (`management`, `technology`,
+   `leadership`, or `technology_leadership`), target function (`AI`, `General
+   Management`, `HR`, `Project Management`, `Strategy`, `Technology`, `Finance`,
+   `Operations`, `Innovation`), level (1 to 5), minimum seniority level (1 to 5),
+   minimum experience years, minimum qualification, skills covered, and duration.
 2. `students_data.csv` (or `students.csv`): lists each student's ID, current
    program, status (completed, in_progress, or withdrawn), completion %,
    job title (designation), years of experience, industry, qualification,
    and an optional goal note typed by the counsellor.
 
-When `Programs.csv` loads, the app automatically checks that all required
+When `programs.csv` loads, the app automatically checks that all required
 fields are valid (and warns if optional fields like minimum experience are
 blank).
 
@@ -86,9 +88,8 @@ hard rules:
    below what the student already completed (a 1-level tolerance is allowed).
    Courses in a different function are never blocked here because cross-
    functional complements are encouraged.
-3. Seniority Band Check: the student's seniority level must fall inside the
-   program's minimum and maximum seniority band (for example, Level 5 C-suite
-   leaders are excluded from programs capped at Level 4).
+3. Seniority Check: the student's seniority level must meet the program's
+   minimum seniority level (and stay within the maximum if specified).
 4. Experience Check: the student must meet the program's minimum experience
    years. Also, anyone with under 5 years of experience is blocked from
    executive programs (Level 3+ or minimum seniority 3+).
@@ -107,9 +108,10 @@ Every program that passes the 5 gates is scored across 5 factors:
    - Unrelated specialist function: low (10%)
 
 2. Complement & Novelty (25 points)
-   - Rewards moving into a complementary career track (for example,
-     Technical -> Leadership or Business Strategy, or Domain Specialist /
-     Leadership -> Technical AI).
+   - Rewards moving into a complementary career track across the 4 tracks
+     (`management`, `technology`, `leadership`, `technology_leadership`) — for
+     example, Technology -> Leadership or Management, or Management / Leadership
+     -> Technology / Technology & Leadership.
    - Scores 0 if it is the same track and same domain.
    - Subtracts a penalty if the program's skills overlap heavily with skills
      the student already learned.

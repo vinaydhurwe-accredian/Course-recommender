@@ -9,6 +9,8 @@ from src.data_loader import (
     annotate_student_eligibility,
     clean_column_names,
     get_recommendation_queue,
+    normalize_career_track,
+    normalize_target_function,
     standardize_program_code,
 )
 
@@ -25,7 +27,6 @@ REQUIRED_PROGRAM_COLUMNS = [
     "target_function",
     "level_rank",
     "min_seniority_level",
-    "max_seniority_level",
     "minimum_experience_years",
     "qualification_level_min",
     "target_roles",
@@ -35,19 +36,22 @@ REQUIRED_PROGRAM_COLUMNS = [
 ]
 
 ALLOWED_CAREER_TRACKS: Set[str] = {
-    "technical",
+    "management",
+    "technology",
     "leadership",
-    "business_strategy",
-    "domain_specialist",
+    "technology_leadership",
 }
 
 ALLOWED_TARGET_FUNCTIONS: Set[str] = {
-    "technology",
+    "ai",
+    "general_mgmt",
     "hr",
+    "project_mgmt",
+    "strategy",
+    "technology",
     "finance",
     "operations",
-    "project_mgmt",
-    "general_mgmt",
+    "innovation",
 }
 
 REQUIRED_NON_NULL_PROGRAM_FIELDS = [
@@ -60,7 +64,6 @@ REQUIRED_NON_NULL_PROGRAM_FIELDS = [
     "target_function",
     "level_rank",
     "min_seniority_level",
-    "max_seniority_level",
 ]
 
 REQUIRED_STUDENT_COLUMNS = [
@@ -160,7 +163,7 @@ def validate_programs_catalog(
             # 2. Allowed career_track
             raw_track = row.get("career_track")
             if pd.notna(raw_track) and str(raw_track).strip() != "":
-                norm_track = str(raw_track).strip().rstrip(";,").strip().lower()
+                norm_track = str(normalize_career_track(raw_track))
                 if norm_track not in ALLOWED_CAREER_TRACKS:
                     errors.append(
                         f"Program '{code_label}' has invalid career_track '{raw_track}'. "
@@ -170,16 +173,21 @@ def validate_programs_catalog(
             # 3. Allowed target_function
             raw_fn = row.get("target_function")
             if pd.notna(raw_fn) and str(raw_fn).strip() != "":
-                norm_fn = str(raw_fn).strip().rstrip(";,").strip().lower()
+                norm_fn = str(normalize_target_function(raw_fn))
                 if norm_fn not in ALLOWED_TARGET_FUNCTIONS:
                     errors.append(
                         f"Program '{code_label}' has invalid target_function '{raw_fn}'. "
                         f"Allowed: {sorted(ALLOWED_TARGET_FUNCTIONS)}."
                     )
 
-            # 4. Integer range 1..5 for level_rank, min_seniority_level, max_seniority_level
+            # 4. Integer range 1..5 for level_rank, min_seniority_level, and optional max_seniority_level
             parsed_nums: Dict[str, Optional[int]] = {}
-            for num_field in ("level_rank", "min_seniority_level", "max_seniority_level"):
+            num_fields = ["level_rank", "min_seniority_level"]
+            if "max_seniority_level" in normalized_df.columns:
+                num_fields.append("max_seniority_level")
+            else:
+                parsed_nums["max_seniority_level"] = None
+            for num_field in num_fields:
                 raw_num = row.get(num_field)
                 if pd.isna(raw_num) or str(raw_num).strip() == "":
                     parsed_nums[num_field] = None
@@ -222,37 +230,36 @@ def validate_programs_catalog(
                     f"DATA QUALITY WARNING: Program '{code_label}' has blank qualification_level_min."
                 )
 
-        # 6. Exactly one level_rank, target_function, and career_track per program_family_id
+        # 6. Warn if level_rank, target_function, or career_track vary within a program_family_id
         if "program_family_id" in normalized_df.columns and "level_rank" in normalized_df.columns:
             valid_fam_rows = normalized_df.dropna(subset=["program_family_id", "level_rank"])
             for fam_id, group in valid_fam_rows.groupby("program_family_id"):
                 ranks = sorted({int(float(v)) for v in group["level_rank"] if pd.notna(v)})
                 if len(ranks) > 1:
-                    errors.append(
-                        f"Program family '{fam_id}' has inconsistent level_rank values: {ranks} "
-                        "(expected exactly one level_rank per program_family_id)."
+                    data_warnings.append(
+                        f"DATA QUALITY WARNING: Program family '{fam_id}' has multiple level_rank values: {ranks}."
                     )
                 fns = sorted(
                     {
-                        str(v).strip().rstrip(";,").strip().lower()
+                        str(normalize_target_function(v))
                         for v in group["target_function"].dropna()
                         if str(v).strip()
                     }
                 )
                 if len(fns) > 1:
-                    errors.append(
-                        f"Program family '{fam_id}' has inconsistent target_function values: {fns}."
+                    data_warnings.append(
+                        f"DATA QUALITY WARNING: Program family '{fam_id}' has multiple target_function values: {fns}."
                     )
                 trks = sorted(
                     {
-                        str(v).strip().rstrip(";,").strip().lower()
+                        str(normalize_career_track(v))
                         for v in group["career_track"].dropna()
                         if str(v).strip()
                     }
                 )
                 if len(trks) > 1:
-                    errors.append(
-                        f"Program family '{fam_id}' has inconsistent career_track values: {trks}."
+                    data_warnings.append(
+                        f"DATA QUALITY WARNING: Program family '{fam_id}' has multiple career_track values: {trks}."
                     )
 
     if emit_warnings:
